@@ -1,5 +1,5 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   // include/관계 select 를 관계마다 별도 SELECT 로 쪼개지 않고 한 문장(LATERAL JOIN +
   // JSON 집계)으로 읽는다. DATABASE_URL 의 pgbouncer=true 모드에서 Prisma 는 쿼리 하나를
   // BEGIN / DEALLOCATE ALL / 쿼리 / COMMIT 으로 감싸 보내므로(왕복 ~5회), 쿼리 개수가 곧
@@ -334,4 +334,42 @@ model VentureFundHolding {
 
   @@index([fundId, seq])
   @@map("venture_fund_holdings")
+}
+
+/// 코벤펀드에 넣은 내 돈의 손익. 명세부(VentureFund)와는 다른 축이다 —
+/// 이쪽은 수익증권 좌수·기준가로 "투자원금이 지금 얼마가 됐나" 를 본다.
+model VentureInvestment {
+  id                String    @id @default(cuid())
+  name              String    @unique // 펀드명
+  manager           String? // 운용사
+  managerContact    String?   @map("manager_contact") // 운용사 담당자 (직접 입력)
+  unitBase          Int       @default(1000) @map("unit_base") // 기준가가 몇 좌 기준인지 (1000 또는 1)
+  openingNavPerUnit Float?    @map("opening_nav_per_unit") // 연초 장부단가 (직접 입력)
+  currentNavPerUnit Float?    @map("current_nav_per_unit") // 현재 기준가 (데일리 입력)
+  currentNavDate    DateTime? @map("current_nav_date") @db.Date // 그 기준가의 일자
+  memo              String?
+  sortOrder         Int       @default(0) @map("sort_order")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  txns VentureInvestmentTxn[]
+
+  @@map("venture_investments")
+}
+
+model VentureInvestmentTxn {
+  id           String   @id @default(cuid())
+  investmentId String   @map("investment_id")
+  txnDate      DateTime @map("txn_date") @db.Date
+  type         String // CONTRIBUTION | REDEMPTION | DISTRIBUTION
+  amount       BigInt // 원 단위, 항상 양수 (납입금액 또는 회수금액)
+  units        Float? // 증감좌수. 납입 양수, 매도 음수. 분배금은 null.
+  navPerUnit   Float?   @map("nav_per_unit") // 그 거래의 기준가
+  note         String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  investment VentureInvestment @relation(fields: [investmentId], references: [id], onDelete: Cascade)
+
+  @@index([investmentId, txnDate])
+  @@map("venture_investment_txns")
 }
