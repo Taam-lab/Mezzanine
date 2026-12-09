@@ -109,9 +109,9 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-gray-900">코벤펀드</h1>
+          <h1 className="text-xl font-bold text-gray-900">신탁재산명세부</h1>
           <p className="text-xs text-gray-500 mt-1">
-            코스닥벤처펀드 보유종목 · 펀드별 최신 신탁재산명세부 기준
+            펀드가 담고 있는 자산 · 펀드별 최신 명세부 기준
           </p>
         </div>
         <Button size="sm" onClick={() => setUploadOpen(true)}>
