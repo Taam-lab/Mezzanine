@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FileSpreadsheet, Pencil, Trash2, Upload } from "lucide-react";
+import { FileSpreadsheet, Pencil, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
@@ -95,15 +95,50 @@ function pnlOf(acq: number | null, mv: number): { pnl: number | null; rate: numb
   return { pnl, rate: (pnl / acq) * 100 };
 }
 
+// ─── 종목 검색 ──────────────────────────────────────────────────────────────
+//
+// "팬스타" 처럼 일부만 쳐도 걸리게 띄어쓰기·기호를 떼고 부분일치로 찾는다.
+// 종목명(명세부 원문)·기초자산 회사명·종목코드를 모두 훑으므로, 같은 회사를
+// 어떤 펀드는 CB 로 어떤 펀드는 주식으로 들고 있어도 한 번에 나온다.
+
+const searchKey = (s: string) => s.replace(/[\s.·,'"()\-]/g, "").toLowerCase();
+
+interface SearchHit {
+  fund: VfFundItem;
+  holding: VfHoldingItem;
+  /** 그 펀드 순자산 대비 비중 */
+  weight: number | null;
+}
+
+function searchHoldings(funds: VfFundItem[], query: string): SearchHit[] {
+  const q = searchKey(query);
+  if (q.length < 1) return [];
+  const hits: SearchHit[] = [];
+  for (const f of funds) {
+    const base = f.nav ?? f.holdings.reduce((a, h) => a + h.marketValue, 0);
+    for (const h of f.holdings) {
+      const hay = searchKey(
+        [h.name, h.underlyingName ?? "", h.underlyingTicker ?? "", h.code ?? ""].join(" "),
+      );
+      if (!hay.includes(q)) continue;
+      hits.push({ fund: f, holding: h, weight: base ? (h.marketValue / base) * 100 : null });
+    }
+  }
+  return hits.sort((a, b) => b.holding.marketValue - a.holding.marketValue);
+}
+
 // ─── 화면 ───────────────────────────────────────────────────────────────────
 
 export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
   const router = useRouter();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [fundId, setFundId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
   const selected = funds.find((f) => f.id === fundId) ?? funds[0] ?? null;
   const summaries = useMemo(() => new Map(funds.map((f) => [f.id, summarize(f)])), [funds]);
+  const hits = useMemo(() => searchHoldings(funds, query.trim()), [funds, query]);
+  const searching = query.trim().length > 0;
 
   return (
     <div className="space-y-5">
@@ -114,11 +149,36 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
             펀드가 담고 있는 자산 · 펀드별 최신 명세부 기준
           </p>
         </div>
-        <Button size="sm" onClick={() => setUploadOpen(true)}>
-          <Upload className="h-4 w-4" />
-          명세부 업로드
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <UnderlyingButton onDone={() => router.refresh()} disabled={funds.length === 0} />
+          <Button size="sm" onClick={() => setUploadOpen(true)}>
+            <Upload className="h-4 w-4" />
+            명세부 업로드
+          </Button>
+        </div>
       </div>
+
+      {funds.length > 0 && (
+        <div className="relative max-w-xl">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="보유종목 검색 — 종목명·기초자산·종목코드 (예: 팬스타)"
+            aria-label="보유종목 검색"
+            className="w-full h-10 pl-9 pr-9 text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-[#0A2A5E] focus:ring-1 focus:ring-[#0A2A5E]"
+          />
+          {query && (
+            <button
+              onClick={() => setQuery("")}
+              aria-label="검색어 지우기"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {funds.length === 0 ? (
         <Card className="border-dashed border-2 border-gray-200">
@@ -135,6 +195,15 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
             </Button>
           </div>
         </Card>
+      ) : searching ? (
+        <SearchResults
+          query={query.trim()}
+          hits={hits}
+          onOpenFund={(f) => {
+            setFundId(f.id);
+            setQuery("");
+          }}
+        />
       ) : (
         <>
           <FundOverview
@@ -164,6 +233,191 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
         />
       )}
     </div>
+  );
+}
+
+// ─── 기초자산 찾기 ──────────────────────────────────────────────────────────
+
+/**
+ * 보유종목의 기초자산(발행회사)과 종목코드를 채운다.
+ * 종목코드는 네이버 종목검색에 물어야 해서 한 요청에 몇십 개씩만 처리한다 —
+ * remaining 이 0 이 될 때까지 이어서 부른다.
+ */
+function UnderlyingButton({ onDone, disabled }: { onDone: () => void; disabled?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setNote(null);
+    try {
+      let looked = 0;
+      let last: { companies: number; resolvedCompanies: number; withTicker: number } | null = null;
+      // 남은 게 없을 때까지 이어 부른다. 무한루프 방지로 횟수 상한을 둔다.
+      for (let i = 0; i < 20; i++) {
+        const res = await fetch("/api/venture-funds/underlyings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ limit: 40 }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setNote(body.error ?? `실패 (HTTP ${res.status})`);
+          return;
+        }
+        looked += body.looked ?? 0;
+        last = body;
+        if (!body.remaining) break;
+      }
+      if (last) {
+        setNote(
+          `회사 ${last.companies}곳 중 ${last.resolvedCompanies}곳 종목코드 확인 ` +
+            `(보유종목 ${last.withTicker}건${looked ? ` · 새로 조회 ${looked}건` : ""})`,
+        );
+      }
+      onDone();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "네트워크 오류");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {note && <span className="text-xs text-gray-500">{note}</span>}
+      <Button size="sm" variant="ghost" onClick={run} loading={busy} disabled={disabled || busy}>
+        <RefreshCw className="h-4 w-4" />
+        기초자산 찾기
+      </Button>
+    </div>
+  );
+}
+
+// ─── 종목 검색 결과 ─────────────────────────────────────────────────────────
+
+function SearchResults({
+  query,
+  hits,
+  onOpenFund,
+}: {
+  query: string;
+  hits: SearchHit[];
+  onOpenFund: (f: VfFundItem) => void;
+}) {
+  const total = hits.reduce((a, h) => a + h.holding.marketValue, 0);
+  const fundCount = new Set(hits.map((h) => h.fund.id)).size;
+
+  if (hits.length === 0) {
+    return (
+      <Card className="border-dashed border-2 border-gray-200">
+        <div className="text-center py-10 px-4">
+          <Search className="h-7 w-7 text-gray-300 mx-auto mb-3" />
+          <p className="text-gray-700 font-medium">
+            「{query}」를 담고 있는 펀드가 없습니다.
+          </p>
+          <p className="text-sm text-gray-500 mt-1">
+            종목명·기초자산 회사명·종목코드로 찾습니다. 기초자산이 비어 있다면 위의 &ldquo;기초자산
+            찾기&rdquo;를 먼저 눌러 보세요.
+          </p>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-gray-600">
+        「<b className="text-gray-900">{query}</b>」 — {fundCount}개 펀드 · {hits.length}건 ·
+        평가금액 합계 <b className="text-gray-900 tabular-nums">{won(total)}</b>
+      </p>
+
+      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-gray-100 bg-gray-50 text-xs font-semibold text-gray-500">
+                <th className="px-4 py-3 text-left whitespace-nowrap">펀드</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">종목</th>
+                <th className="px-4 py-3 text-left whitespace-nowrap">기초자산</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">액면/수량</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">보유금액</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">평가금액</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">비중</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {hits.map(({ fund, holding: h, weight }) => (
+                <tr key={`${fund.id}-${h.id}`} className="hover:bg-gray-50">
+                  <td className="px-4 py-2.5 min-w-[200px]">
+                    <button
+                      onClick={() => onOpenFund(fund)}
+                      className="text-left font-medium text-[#0A2A5E] hover:underline"
+                      title="이 펀드 명세부 보기"
+                    >
+                      {fund.name}
+                    </button>
+                    <p className="text-xs text-gray-400">
+                      {[fund.manager, `기준일 ${fmtDate(fund.baseDate)}`]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </td>
+                  <td className="px-4 py-2.5 min-w-[180px]">
+                    <div className="flex items-center gap-1.5">
+                      {h.mezzType && (
+                        <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-50 text-[#e55a25] border border-orange-100">
+                          {h.mezzType}
+                        </span>
+                      )}
+                      <span className="text-gray-900">{h.name}</span>
+                    </div>
+                    <p className="text-xs text-gray-400">{h.assetClassRaw}</p>
+                  </td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <UnderlyingCell h={h} />
+                  </td>
+                  <td className={cn(TD, "text-gray-700")}>{h.quantity ? won(h.quantity) : "-"}</td>
+                  <td className={cn(TD, "text-gray-700")}>
+                    {h.acquisitionAmount ? won(h.acquisitionAmount) : "-"}
+                  </td>
+                  <td className={cn(TD, "font-medium text-gray-900")}>{won(h.marketValue)}</td>
+                  <td className={cn(TD, "text-gray-700")}>{pct(weight)}</td>
+                </tr>
+              ))}
+            </tbody>
+            {hits.length > 1 && (
+              <tfoot>
+                <tr className="border-t-2 border-gray-200 bg-gray-50 font-semibold text-gray-900">
+                  <td className="px-4 py-3" colSpan={5}>
+                    합계 {fundCount}개 펀드 · {hits.length}건
+                  </td>
+                  <td className={TD}>{won(total)}</td>
+                  <td className="px-4 py-3" />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 기초자산 칸 — 종목코드를 찾았으면 회사명과 같이, 못 찾았으면 이름만. */
+function UnderlyingCell({ h }: { h: VfHoldingItem }) {
+  if (!h.underlyingName) return <span className="text-gray-300">-</span>;
+  return (
+    <span className="text-gray-700">
+      {h.underlyingName}
+      {h.underlyingTicker ? (
+        <span className="ml-1.5 text-xs text-gray-400 tabular-nums">{h.underlyingTicker}</span>
+      ) : (
+        <span className="ml-1.5 text-xs text-gray-300" title="종목코드를 확인하지 못했습니다">
+          코드 미확인
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -503,6 +757,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
           <thead>
             <tr className="border-b border-gray-100 bg-gray-50 text-xs font-semibold text-gray-500">
               <th className="px-4 py-3 text-left whitespace-nowrap">종목</th>
+              <th className="px-4 py-3 text-left whitespace-nowrap">기초자산</th>
               <th className="px-4 py-3 text-right whitespace-nowrap">액면</th>
               <th className="px-4 py-3 text-right whitespace-nowrap">단가</th>
               <th className="px-4 py-3 text-right whitespace-nowrap">보유금액</th>
@@ -516,7 +771,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
           {bonds.length > 0 && (
             <tbody className="divide-y divide-gray-50">
               <tr className="bg-gray-50/70 border-t border-gray-100 font-semibold text-gray-700">
-                <td className="px-4 py-2 whitespace-nowrap" colSpan={3}>
+                <td className="px-4 py-2 whitespace-nowrap" colSpan={4}>
                   채권
                   <span className="ml-1.5 text-xs font-normal text-gray-400">{bonds.length}</span>
                 </td>
@@ -541,7 +796,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
           <tbody className="divide-y divide-gray-50 border-t border-gray-100">
             {stock.count > 0 && (
               <tr className="hover:bg-gray-50">
-                <td className="px-4 py-3" colSpan={3}>
+                <td className="px-4 py-3" colSpan={4}>
                   <span className="font-semibold text-gray-700">주식</span>
                   <span className="ml-1.5 text-xs text-gray-400">{stock.count}종목 합계</span>
                 </td>
@@ -554,7 +809,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
             )}
             {other.count > 0 && (
               <tr className="hover:bg-gray-50">
-                <td className="px-4 py-3" colSpan={3}>
+                <td className="px-4 py-3" colSpan={4}>
                   <span className="font-semibold text-gray-700">기타자산</span>
                   {otherKinds && (
                     <p className="text-xs text-gray-400 mt-0.5">{otherKinds}</p>
@@ -571,7 +826,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
 
           <tfoot className="border-t-2 border-gray-200">
             <tr className="font-semibold text-gray-900">
-              <td className="px-4 py-3" colSpan={4}>
+              <td className="px-4 py-3" colSpan={5}>
                 평가금액 합계
               </td>
               <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
@@ -584,7 +839,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
             </tr>
             {st.nav !== null && gap !== 0 && (
               <tr className="text-gray-500">
-                <td className="px-4 py-2" colSpan={4}>
+                <td className="px-4 py-2" colSpan={5}>
                   명세부에 없는 부채 등
                   <span className="ml-1.5 text-xs text-gray-400">(순자산 − 평가금액 합계)</span>
                 </td>
@@ -597,7 +852,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
             )}
             {st.nav !== null && (
               <tr className="font-semibold text-gray-900 bg-gray-50">
-                <td className="px-4 py-3" colSpan={4}>
+                <td className="px-4 py-3" colSpan={5}>
                   순자산
                 </td>
                 <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">{won(st.nav)}</td>
@@ -640,6 +895,9 @@ function BondRow({ h, weight }: { h: VfHoldingItem; weight: number | null }) {
           )}
         </div>
         {meta && <p className="text-xs text-gray-400 mt-0.5">{meta}</p>}
+      </td>
+      <td className="px-4 py-2.5 whitespace-nowrap">
+        <UnderlyingCell h={h} />
       </td>
       <td className={cn(TD, "text-gray-700")}>{h.quantity ? won(h.quantity) : "-"}</td>
       <td className={cn(TD, "text-gray-700")}>{fmtPrice(h.price)}</td>

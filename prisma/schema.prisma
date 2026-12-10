@@ -329,6 +329,9 @@ model VentureFundHolding {
   bookAmount        BigInt?   @map("book_amount") // 장부가
   marketValue       BigInt    @map("market_value") // 평가금액 (부채성 항목은 음수)
   maturityDate      DateTime? @map("maturity_date") @db.Date
+  // 기초자산 — 종목명에서 회차·CB/BW/EB 를 떼어낸 발행회사. 종목코드는 찾은 경우에만.
+  underlyingName    String?   @map("underlying_name")
+  underlyingTicker  String?   @map("underlying_ticker")
 
   fund VentureFund @relation(fields: [fundId], references: [id], onDelete: Cascade)
 
@@ -372,4 +375,19 @@ model VentureInvestmentTxn {
 
   @@index([investmentId, txnDate])
   @@map("venture_investment_txns")
+}
+
+/// 회사명 → 종목코드 캐시. 보유 포지션에서 먼저 찾고, 없으면 네이버 종목검색으로 찾는다.
+/// 못 찾은 것도 source=NONE 으로 남겨 매번 다시 조회하지 않는다.
+model UnderlyingLookup {
+  key       String   @id // 정규화된 회사명 (normalizeCompanyName)
+  name      String // 조회에 쓴 이름 원형
+  ticker    String?
+  market    String? // KOSPI | KOSDAQ | ...
+  /// POSITION | NAVER | MANUAL | NONE
+  source    String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([ticker])
+  @@map("underlying_lookups")
 }

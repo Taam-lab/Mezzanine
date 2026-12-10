@@ -234,6 +234,16 @@ function feedTickerEntries(positions: PositionSlim[]): { tickers: string[]; entr
  * props 로 내려주므로 첫 화면에 요약 타일·풋 카드·알림이 이미 채워져 있다.
  * 클라이언트는 느린 외부 데이터(네이버 시세, 뉴스/공시 피드)만 이어서 붙인다.
  */
+/**
+ * 주가 급등락 알림 기준 (KST 장중에만 생성).
+ *  - 긴급(CRITICAL): ±20% 이상
+ *  - 중요(WARNING):  ±10% 이상
+ * worker/jobs/poll_prices.py 도 같은 기준을 쓴다 — 한쪽만 고치면 같은 사건이
+ * 두 심각도로 들어온다.
+ */
+const PRICE_URGENT_PCT = 20;
+const PRICE_IMPORTANT_PCT = 10;
+
 export default function DashboardClient({
   initialPositions,
   initialAlerts,
@@ -471,7 +481,7 @@ export default function DashboardClient({
         const rate = q?.changeRate;
         if (rate === undefined || rate === null || !Number.isFinite(rate)) continue;
         const abs = Math.abs(rate);
-        if (abs >= 10) {
+        if (abs >= PRICE_URGENT_PCT) {
           priceAlerts.push({
             severity: "CRITICAL",
             title: `[${p.underlyingCompanyName}] 주가 ${rate >= 0 ? "+" : ""}${rate.toFixed(2)}% ${rate >= 0 ? "급등" : "급락"}`,
@@ -481,7 +491,7 @@ export default function DashboardClient({
             ticker: p.underlyingTicker,
             url: `/positions/${p.id}`,
           });
-        } else if (abs >= 5) {
+        } else if (abs >= PRICE_IMPORTANT_PCT) {
           priceAlerts.push({
             severity: "WARNING",
             title: `[${p.underlyingCompanyName}] 주가 ${rate >= 0 ? "+" : ""}${rate.toFixed(2)}%`,
