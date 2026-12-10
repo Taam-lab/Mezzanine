@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FileSpreadsheet, Pencil, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, Pencil, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
@@ -134,6 +134,7 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [fundId, setFundId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<VfHoldingItem | null>(null);
 
   const selected = funds.find((f) => f.id === fundId) ?? funds[0] ?? null;
   const summaries = useMemo(() => new Map(funds.map((f) => [f.id, summarize(f)])), [funds]);
@@ -199,6 +200,7 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
         <SearchResults
           query={query.trim()}
           hits={hits}
+          onEdit={setEditing}
           onOpenFund={(f) => {
             setFundId(f.id);
             setQuery("");
@@ -217,9 +219,21 @@ export default function VentureFundsClient({ funds }: { funds: VfFundItem[] }) {
               key={`${selected.id}-${selected.baseDate}`}
               fund={selected}
               summary={summaries.get(selected.id)!}
+              onEdit={setEditing}
             />
           )}
         </>
+      )}
+
+      {editing && (
+        <UnderlyingDialog
+          holding={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            router.refresh();
+          }}
+        />
       )}
 
       {uploadOpen && (
@@ -252,7 +266,12 @@ function UnderlyingButton({ onDone, disabled }: { onDone: () => void; disabled?:
     setNote(null);
     try {
       let looked = 0;
-      let last: { companies: number; resolvedCompanies: number; withTicker: number } | null = null;
+      let last: {
+        companies: number;
+        resolvedCompanies: number;
+        withTicker: number;
+        ebUnconfirmed?: number;
+      } | null = null;
       // 남은 게 없을 때까지 이어 부른다. 무한루프 방지로 횟수 상한을 둔다.
       for (let i = 0; i < 20; i++) {
         const res = await fetch("/api/venture-funds/underlyings", {
@@ -270,9 +289,11 @@ function UnderlyingButton({ onDone, disabled }: { onDone: () => void; disabled?:
         if (!body.remaining) break;
       }
       if (last) {
+        const eb = last.ebUnconfirmed ?? 0;
         setNote(
-          `회사 ${last.companies}곳 중 ${last.resolvedCompanies}곳 종목코드 확인 ` +
-            `(보유종목 ${last.withTicker}건${looked ? ` · 새로 조회 ${looked}건` : ""})`,
+          `보유종목 ${last.withTicker}건에 종목코드 반영` +
+            (looked ? ` · 새로 조회 ${looked}건` : "") +
+            (eb ? ` · EB ${eb}건 교환대상 확인 필요` : ""),
         );
       }
       onDone();
@@ -300,10 +321,12 @@ function SearchResults({
   query,
   hits,
   onOpenFund,
+  onEdit,
 }: {
   query: string;
   hits: SearchHit[];
   onOpenFund: (f: VfFundItem) => void;
+  onEdit: (h: VfHoldingItem) => void;
 }) {
   const total = hits.reduce((a, h) => a + h.holding.marketValue, 0);
   const fundCount = new Set(hits.map((h) => h.fund.id)).size;
@@ -375,7 +398,7 @@ function SearchResults({
                     <p className="text-xs text-gray-400">{h.assetClassRaw}</p>
                   </td>
                   <td className="px-4 py-2.5 whitespace-nowrap">
-                    <UnderlyingCell h={h} />
+                    <UnderlyingCell h={h} onEdit={onEdit} />
                   </td>
                   <td className={cn(TD, "text-gray-700")}>{h.quantity ? won(h.quantity) : "-"}</td>
                   <td className={cn(TD, "text-gray-700")}>
@@ -404,20 +427,201 @@ function SearchResults({
   );
 }
 
-/** 기초자산 칸 — 종목코드를 찾았으면 회사명과 같이, 못 찾았으면 이름만. */
-function UnderlyingCell({ h }: { h: VfHoldingItem }) {
-  if (!h.underlyingName) return <span className="text-gray-300">-</span>;
+/**
+ * 기초자산 칸.
+ *
+ * EB 는 발행사와 교환대상이 다를 수 있다 (다솔1EB 는 다솔이 발행하지만 교환대상은
+ * 에르코스 보통주). 자동으로 찾은 값은 발행사일 뿐이라 "교환대상 확인" 을 띄우고,
+ * 눌러서 직접 지정하면 확인됨이 된다. CB·BW 는 발행사가 곧 기초자산이라 그대로 둔다.
+ */
+function UnderlyingCell({ h, onEdit }: { h: VfHoldingItem; onEdit?: (h: VfHoldingItem) => void }) {
+  const editable = !!onEdit && !!h.code;
   return (
-    <span className="text-gray-700">
-      {h.underlyingName}
-      {h.underlyingTicker ? (
-        <span className="ml-1.5 text-xs text-gray-400 tabular-nums">{h.underlyingTicker}</span>
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      {h.underlyingName ? (
+        <span className="text-gray-700">
+          {h.underlyingName}
+          {h.underlyingTicker ? (
+            <span className="ml-1.5 text-xs text-gray-400 tabular-nums">{h.underlyingTicker}</span>
+          ) : (
+            <span className="ml-1.5 text-xs text-gray-300" title="종목코드를 확인하지 못했습니다">
+              코드 미확인
+            </span>
+          )}
+        </span>
       ) : (
-        <span className="ml-1.5 text-xs text-gray-300" title="종목코드를 확인하지 못했습니다">
-          코드 미확인
+        <span className="text-gray-300">-</span>
+      )}
+
+      {h.underlyingNeedsCheck && (
+        <span
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-100"
+          title="EB 는 발행사와 교환대상이 다를 수 있습니다. 공시에서 교환대상을 확인한 뒤 지정해 주세요."
+        >
+          <AlertTriangle className="h-3 w-3" />
+          교환대상 확인
         </span>
       )}
+      {h.underlyingSource === "MANUAL" && (
+        <span
+          className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-50 text-green-700 border border-green-100"
+          title="직접 지정한 기초자산입니다."
+        >
+          확인됨
+        </span>
+      )}
+      {editable && (
+        <button
+          onClick={() => onEdit!(h)}
+          className="p-0.5 rounded text-gray-300 hover:text-[#0A2A5E] hover:bg-gray-100"
+          title="기초자산 직접 지정"
+          aria-label={`${h.name} 기초자산 지정`}
+        >
+          <Pencil className="h-3 w-3" />
+        </button>
+      )}
     </span>
+  );
+}
+
+// ─── 기초자산 직접 지정 ─────────────────────────────────────────────────────
+
+function UnderlyingDialog({
+  holding,
+  onClose,
+  onSaved,
+}: {
+  holding: VfHoldingItem;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [ticker, setTicker] = useState(holding.underlyingTicker ?? "");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function send(body: Record<string, unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/venture-funds/underlyings/manual", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isin: holding.code, ...body }),
+      });
+      const b = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(b.error ?? `실패 (HTTP ${res.status})`);
+        return;
+      }
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "네트워크 오류");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const input =
+    "w-full h-9 px-3 text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-[#0A2A5E] focus:ring-1 focus:ring-[#0A2A5E]";
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="vf-ul-title"
+    >
+      <div className="w-full max-w-md bg-white rounded-xl shadow-xl">
+        <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+          <h2 id="vf-ul-title" className="text-base font-semibold text-gray-900">
+            기초자산 지정
+          </h2>
+          <button
+            onClick={onClose}
+            disabled={busy}
+            className="p-1 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+            aria-label="닫기"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="text-sm">
+            <p className="font-medium text-gray-900">{holding.name}</p>
+            <p className="text-xs text-gray-400 mt-0.5">
+              {[holding.code, holding.mezzType].filter(Boolean).join(" · ")}
+            </p>
+          </div>
+
+          {holding.mezzType === "EB" && (
+            <p className="rounded-lg bg-amber-50 border border-amber-100 px-3 py-2 text-xs text-amber-800">
+              교환사채는 발행사와 교환대상이 다를 수 있습니다. 공시(주요사항보고서 —
+              교환사채권발행결정)의 <b>교환대상</b> 항목을 확인한 뒤 그 회사를 넣어 주세요.
+            </p>
+          )}
+
+          <label className="block">
+            <span className="text-xs text-gray-500">종목코드 (숫자 6자리)</span>
+            <input
+              value={ticker}
+              onChange={(e) => setTicker(e.target.value)}
+              inputMode="numeric"
+              placeholder="435570"
+              className={cn(input, "mt-1 tabular-nums")}
+            />
+          </label>
+
+          <label className="block">
+            <span className="text-xs text-gray-500">또는 회사명 (정확한 상장명)</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="에르코스"
+              className={cn(input, "mt-1")}
+            />
+          </label>
+
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-4 border-t border-gray-100 flex items-center justify-between gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => send({ clear: true })}
+            disabled={busy}
+            className="text-gray-500"
+          >
+            지정 해제
+          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
+              취소
+            </Button>
+            <Button
+              size="sm"
+              loading={busy}
+              disabled={busy || (!ticker.trim() && !name.trim())}
+              onClick={() =>
+                send(
+                  ticker.trim()
+                    ? { ticker: ticker.trim() }
+                    : { name: name.trim() },
+                )
+              }
+            >
+              저장
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -568,7 +772,15 @@ function ShareCell({ value, share }: { value: number; share: number | null }) {
 
 // ─── 선택한 펀드 ────────────────────────────────────────────────────────────
 
-function FundDetail({ fund: st, summary }: { fund: VfFundItem; summary: FundSummary }) {
+function FundDetail({
+  fund: st,
+  summary,
+  onEdit,
+}: {
+  fund: VfFundItem;
+  summary: FundSummary;
+  onEdit: (h: VfHoldingItem) => void;
+}) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(st.name);
@@ -703,7 +915,7 @@ function FundDetail({ fund: st, summary }: { fund: VfFundItem; summary: FundSumm
         />
       </div>
 
-      <HoldingsTable fund={st} summary={summary} />
+      <HoldingsTable fund={st} summary={summary} onEdit={onEdit} />
     </div>
   );
 }
@@ -722,7 +934,15 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: React.
 
 const TD = "px-4 py-2.5 text-right tabular-nums whitespace-nowrap";
 
-function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundSummary }) {
+function HoldingsTable({
+  fund: st,
+  summary,
+  onEdit,
+}: {
+  fund: VfFundItem;
+  summary: FundSummary;
+  onEdit: (h: VfHoldingItem) => void;
+}) {
   const bonds = useMemo(
     () =>
       st.holdings
@@ -788,7 +1008,7 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
                 </td>
               </tr>
               {bonds.map((h) => (
-                <BondRow key={h.id} h={h} weight={weight(h.marketValue)} />
+                <BondRow key={h.id} h={h} weight={weight(h.marketValue)} onEdit={onEdit} />
               ))}
             </tbody>
           )}
@@ -867,7 +1087,15 @@ function HoldingsTable({ fund: st, summary }: { fund: VfFundItem; summary: FundS
   );
 }
 
-function BondRow({ h, weight }: { h: VfHoldingItem; weight: number | null }) {
+function BondRow({
+  h,
+  weight,
+  onEdit,
+}: {
+  h: VfHoldingItem;
+  weight: number | null;
+  onEdit: (h: VfHoldingItem) => void;
+}) {
   const { pnl, rate } = pnlOf(h.acquisitionAmount, h.marketValue);
   const meta = [h.code, h.category, h.maturityDate && `만기 ${fmtDate(h.maturityDate)}`]
     .filter(Boolean)
@@ -897,7 +1125,7 @@ function BondRow({ h, weight }: { h: VfHoldingItem; weight: number | null }) {
         {meta && <p className="text-xs text-gray-400 mt-0.5">{meta}</p>}
       </td>
       <td className="px-4 py-2.5 whitespace-nowrap">
-        <UnderlyingCell h={h} />
+        <UnderlyingCell h={h} onEdit={onEdit} />
       </td>
       <td className={cn(TD, "text-gray-700")}>{h.quantity ? won(h.quantity) : "-"}</td>
       <td className={cn(TD, "text-gray-700")}>{fmtPrice(h.price)}</td>

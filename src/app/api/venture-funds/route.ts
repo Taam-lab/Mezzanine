@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { extractUnderlyingName, normalizeCompanyName } from "@/lib/underlyingExtract";
-import { resolveUnderlyings } from "@/lib/underlyingResolve";
+import { extractUnderlyingName } from "@/lib/underlyingExtract";
+import { pickHit, resolveHoldings } from "@/lib/underlyingResolve";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -55,20 +55,22 @@ const bodySchema = z.object({
 
 const dateOnly = (s: string) => new Date(`${s}T00:00:00Z`);
 
-/** 방금 저장한 펀드들의 보유종목에, 캐시에 이미 있는 회사의 종목코드를 채운다. */
+/** 방금 저장한 펀드들의 보유종목에, 캐시에 이미 있는 기초자산 종목코드를 채운다. */
 async function backfillCachedTickers(fundNames: string[]) {
   const holdings = await prisma.ventureFundHolding.findMany({
-    where: { fund: { name: { in: fundNames } }, underlyingName: { not: null } },
-    select: { id: true, underlyingName: true },
+    where: { fund: { name: { in: fundNames } } },
+    select: { id: true, code: true, mezzType: true, underlyingName: true },
   });
   if (holdings.length === 0) return;
-  const names = [...new Set(holdings.map((h) => h.underlyingName as string))];
-  const { hits } = await resolveUnderlyings(names, { networkLimit: 0 });
+  const refs = holdings.map((h) => ({
+    isin: h.code,
+    name: h.underlyingName,
+    mezzType: h.mezzType,
+  }));
+  // networkLimit 0 — 업로드 요청에서는 네이버를 부르지 않는다 (느려진다).
+  const resolved = await resolveHoldings(refs, { networkLimit: 0 });
   const updates = holdings
-    .map((h) => ({
-      id: h.id,
-      ticker: hits.get(normalizeCompanyName(h.underlyingName as string))?.ticker ?? null,
-    }))
+    .map((h, i) => ({ id: h.id, ticker: pickHit(refs[i], resolved)?.ticker ?? null }))
     .filter((u) => u.ticker !== null);
   if (updates.length === 0) return;
   await prisma.$executeRaw`
