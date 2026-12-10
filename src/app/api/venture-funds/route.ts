@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { extractUnderlyingName, normalizeCompanyName } from "@/lib/underlyingExtract";
+import { resolveUnderlyings } from "@/lib/underlyingResolve";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -51,6 +54,31 @@ const bodySchema = z.object({
 });
 
 const dateOnly = (s: string) => new Date(`${s}T00:00:00Z`);
+
+/** 방금 저장한 펀드들의 보유종목에, 캐시에 이미 있는 회사의 종목코드를 채운다. */
+async function backfillCachedTickers(fundNames: string[]) {
+  const holdings = await prisma.ventureFundHolding.findMany({
+    where: { fund: { name: { in: fundNames } }, underlyingName: { not: null } },
+    select: { id: true, underlyingName: true },
+  });
+  if (holdings.length === 0) return;
+  const names = [...new Set(holdings.map((h) => h.underlyingName as string))];
+  const { hits } = await resolveUnderlyings(names, { networkLimit: 0 });
+  const updates = holdings
+    .map((h) => ({
+      id: h.id,
+      ticker: hits.get(normalizeCompanyName(h.underlyingName as string))?.ticker ?? null,
+    }))
+    .filter((u) => u.ticker !== null);
+  if (updates.length === 0) return;
+  await prisma.$executeRaw`
+    UPDATE venture_fund_holdings AS h
+       SET underlying_ticker = v.underlying_ticker
+      FROM (VALUES ${Prisma.join(
+        updates.map((u) => Prisma.sql`(${u.id}, ${u.ticker}::text)`),
+      )}) AS v(id, underlying_ticker)
+     WHERE h.id = v.id`;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -113,6 +141,9 @@ export async function POST(req: NextRequest) {
         bookAmount: h.bookAmount === null ? null : BigInt(h.bookAmount),
         marketValue: BigInt(h.marketValue),
         maturityDate: h.maturityDate ? dateOnly(h.maturityDate) : null,
+        // 기초자산 이름은 문자열에서 바로 뽑으므로 저장할 때 같이 채운다.
+        // 종목코드는 네이버에 물어야 해서 화면의 "기초자산 찾기" 가 따로 채운다.
+        underlyingName: extractUnderlyingName(h.name, h.assetClass),
       }));
 
       await prisma.ventureFund.upsert({
@@ -134,6 +165,11 @@ export async function POST(req: NextRequest) {
         select: { id: true },
       });
     }
+
+    // 이미 찾아 둔 회사라면 종목코드까지 바로 채운다. 네트워크는 쓰지 않으므로
+    // (networkLimit: 0) 업로드가 느려지지 않는다. 처음 보는 회사는 화면의
+    // "기초자산 찾기" 가 네이버에 물어 채운다.
+    await backfillCachedTickers(names);
 
     return NextResponse.json(
       { saved: statements.map((s) => ({ fundName: s.fundName, baseDate: s.baseDate })) },

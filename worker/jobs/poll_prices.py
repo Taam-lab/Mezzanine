@@ -13,6 +13,10 @@ from sqlalchemy import text
 
 from db import AsyncSessionLocal, utcnow, kst_day_start_utc
 
+# 주가 급등락 알림 기준. 대시보드(src/app/(app)/dashboard/DashboardClient.tsx)와
+# 같은 값을 써야 한다 — 한쪽만 고치면 같은 사건이 두 심각도로 들어온다.
+#   긴급(CRITICAL): ±20% 이상 / 중요(WARNING): ±10% 이상
+PRICE_URGENT_PCT = float(os.getenv("PRICE_URGENT_PCT", "20.0"))
 PRICE_CHANGE_THRESHOLD = float(os.getenv("PRICE_CHANGE_THRESHOLD", "10.0"))
 
 
@@ -134,7 +138,7 @@ async def save_price_snapshot(session, position_id: str, price_data: dict):
 
 async def create_price_alert(session, position_id: str, company_name: str,
                               price: float, change_rate: float):
-    """급등락 알림 생성 — 포지션·KST 하루당 1건.
+    """급등락 알림 생성 — 포지션·심각도·KST 하루당 1건.
 
     예전엔 5분 폴링마다 중복 확인 없이 INSERT 해서, 임계값을 넘은 날엔 종목 하나가
     하루 수십 건(장중 78회)의 긴급 알림을 쌓았다. 타입도 'PRICE_MOVEMENT' 라 대시보드가
@@ -146,20 +150,28 @@ async def create_price_alert(session, position_id: str, company_name: str,
     """
     import uuid
 
-    direction = "급등" if change_rate > 0 else "급락"
-    sign = "+" if change_rate >= 0 else ""
-    title = f"[{company_name}] 주가 {sign}{change_rate:.2f}% {direction}"
+    urgent = abs(change_rate) >= PRICE_URGENT_PCT
+    severity = "CRITICAL" if urgent else "WARNING"
+    # 중요(±10%대)는 방향어 없이, 긴급(±20% 이상)만 "급등/급락" 을 붙인다 — 대시보드와 같은 문구.
+    if urgent:
+        direction = "급등" if change_rate > 0 else "급락"
+        sign = "+" if change_rate >= 0 else ""
+        title = f"[{company_name}] 주가 {sign}{change_rate:.2f}% {direction}"
+    else:
+        sign = "+" if change_rate >= 0 else ""
+        title = f"[{company_name}] 주가 {sign}{change_rate:.2f}%"
 
     dup = await session.execute(
         text("""
             SELECT 1 FROM alerts
              WHERE position_id = :pid AND alert_type = 'PRICE_MOVE'
-               AND ((severity = 'CRITICAL' AND created_at >= :day_start)
+               AND ((severity = :severity AND created_at >= :day_start)
                     OR (title = :title AND created_at >= :since48h))
              LIMIT 1
         """),
         {
             "pid": position_id,
+            "severity": severity,
             "day_start": kst_day_start_utc(),
             "title": title,
             "since48h": utcnow() - timedelta(hours=48),
@@ -171,18 +183,19 @@ async def create_price_alert(session, position_id: str, company_name: str,
     await session.execute(
         text("""
             INSERT INTO alerts (id, position_id, alert_type, severity, title, body, created_at)
-            VALUES (:id, :pid, 'PRICE_MOVE', 'CRITICAL', :title, :body, :cat)
+            VALUES (:id, :pid, 'PRICE_MOVE', :severity, :title, :body, :cat)
         """),
         {
             "id": str(uuid.uuid4()),
             "pid": position_id,
+            "severity": severity,
             "title": title,
             "body": f"현재가: {price:,.0f}원",
             "cat": utcnow(),
         },
     )
     await session.commit()
-    print(f"[Price] 🚨 급등락 알림: {title}")
+    print(f"[Price] {'🚨' if urgent else '⚠️'} {severity} 알림: {title}")
 
 
 async def poll_prices_realtime():

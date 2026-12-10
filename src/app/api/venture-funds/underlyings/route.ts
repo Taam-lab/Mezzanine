@@ -1,0 +1,115 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { extractUnderlyingName, normalizeCompanyName } from "@/lib/underlyingExtract";
+import { resolveUnderlyings } from "@/lib/underlyingResolve";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+/**
+ * 명세부 보유종목의 기초자산 채우기.
+ *
+ * 이름 추출은 문자열 작업이라 매번 전부 다시 한다 (규칙을 고치면 바로 반영된다).
+ * 종목코드는 네이버에 물어야 해서 한 번에 limit 개까지만 새로 조회하고, 남은 개수를
+ * 돌려준다 — 화면이 끝날 때까지 다시 부른다. 한 요청이 길어져 타임아웃 나는 걸 막는다.
+ */
+
+const bodySchema = z.object({
+  /** 이번 요청에서 네이버에 새로 물어볼 회사 수 */
+  limit: z.number().int().min(1).max(200).default(40),
+  /** 캐시를 무시하고 다시 조회 */
+  force: z.boolean().default(false),
+});
+
+export async function POST(req: NextRequest) {
+  try {
+    const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
+    }
+    const { limit, force } = parsed.data;
+
+    if (force) await prisma.underlyingLookup.deleteMany({});
+
+    const holdings = await prisma.ventureFundHolding.findMany({
+      select: { id: true, name: true, assetClass: true, underlyingName: true },
+    });
+
+    // ── 1) 이름 추출 (네트워크 없음) ──────────────────────────────────────
+    const extracted = new Map<string, string | null>(); // holdingId → 회사명
+    for (const h of holdings) extracted.set(h.id, extractUnderlyingName(h.name, h.assetClass));
+
+    const nameChanged = holdings.filter((h) => (extracted.get(h.id) ?? null) !== h.underlyingName);
+    if (nameChanged.length > 0) {
+      // 한 문장으로 몰아 쓴다 — 행마다 UPDATE 를 날리면 pgbouncer 왕복이 수백 번이 된다.
+      await prisma.$executeRaw`
+        UPDATE venture_fund_holdings AS h
+           SET underlying_name = v.underlying_name
+          FROM (VALUES ${Prisma.join(
+            nameChanged.map(
+              (h) => Prisma.sql`(${h.id}, ${extracted.get(h.id) ?? null}::text)`,
+            ),
+          )}) AS v(id, underlying_name)
+         WHERE h.id = v.id`;
+    }
+
+    // ── 2) 종목코드 ────────────────────────────────────────────────────────
+    // 캐시·보유 포지션으로는 전부 풀고, 네이버는 이번 호출에서 limit 개까지만 묻는다.
+    const names = [...new Set([...extracted.values()].filter((n): n is string => !!n))];
+    const { hits, looked, remaining, failed } = await resolveUnderlyings(names, {
+      networkLimit: limit,
+      delayMs: 120,
+    });
+
+    // 아직 못 물어본 회사는 건드리지 않는다 — 다음 호출에서 채운다.
+    // (hits 에 없는 이름까지 null 로 덮으면 이미 찾아 둔 종목코드가 지워진다.)
+    const tickerUpdates: Array<{ id: string; ticker: string | null }> = [];
+    for (const h of holdings) {
+      const n = extracted.get(h.id);
+      const hit = n ? hits.get(normalizeCompanyName(n)) : undefined;
+      if (n && !hit) continue;
+      tickerUpdates.push({ id: h.id, ticker: hit?.ticker ?? null });
+    }
+    if (tickerUpdates.length > 0) {
+      await prisma.$executeRaw`
+        UPDATE venture_fund_holdings AS h
+           SET underlying_ticker = v.underlying_ticker
+          FROM (VALUES ${Prisma.join(
+            tickerUpdates.map((u) => Prisma.sql`(${u.id}, ${u.ticker}::text)`),
+          )}) AS v(id, underlying_ticker)
+         WHERE h.id = v.id
+           AND h.underlying_ticker IS DISTINCT FROM v.underlying_ticker`;
+    }
+
+    const resolvedCompanies = names.filter(
+      (n) => hits.get(normalizeCompanyName(n))?.ticker,
+    ).length;
+    return NextResponse.json({
+      holdings: holdings.length,
+      /** 기초자산 이름을 뽑아낸 보유종목 수 */
+      named: [...extracted.values()].filter(Boolean).length,
+      /** 서로 다른 회사 수 */
+      companies: names.length,
+      /** 그중 종목코드까지 찾은 회사 수 */
+      resolvedCompanies,
+      /** 종목코드가 붙은 보유종목 수 */
+      withTicker: tickerUpdates.filter((u) => u.ticker !== null).length,
+      /** 이번에 네이버에 물어본 횟수 */
+      looked,
+      /** 아직 못 물어본 회사 수 — 0 이 될 때까지 다시 부르면 된다 */
+      remaining,
+      /** 조회가 실패해 다음에 다시 시도할 이름 */
+      failed,
+    });
+  } catch (err) {
+    console.error("[venture-funds underlyings POST]", err);
+    const detail = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      { error: `서버 오류가 발생했습니다: ${detail.slice(0, 300)}` },
+      { status: 500 },
+    );
+  }
+}

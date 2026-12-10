@@ -21,6 +21,10 @@ export interface VfHoldingItem {
   bookAmount: number | null;
   marketValue: number;
   maturityDate: string | null;
+  /** 기초자산 발행회사 — 종목명에서 회차·CB/BW/EB 를 떼어낸 것. */
+  underlyingName: string | null;
+  /** 그 회사의 종목코드. 확실할 때만 채운다. */
+  underlyingTicker: string | null;
   /** 같은 채권종목번호로 "보유 종목"에 등록된 포지션이 있으면 그 id — 상세 화면으로 연결. */
   positionId: string | null;
 }
@@ -49,13 +53,28 @@ export async function getVentureFunds(): Promise<VfFundItem[]> {
       orderBy: { name: "asc" },
     }),
     prisma.position.findMany({
-      where: { isActive: true, bondCode: { not: null } },
-      select: { id: true, bondCode: true },
+      where: { isActive: true },
+      select: { id: true, bondCode: true, underlyingTicker: true },
     }),
   ]);
 
   const positionByCode = new Map<string, string>();
-  for (const p of positions) if (p.bondCode) positionByCode.set(normCode(p.bondCode), p.id);
+  const positionByTicker = new Map<string, string>();
+  for (const p of positions) {
+    if (p.bondCode) positionByCode.set(normCode(p.bondCode), p.id);
+    if (p.underlyingTicker && !positionByTicker.has(p.underlyingTicker)) {
+      positionByTicker.set(p.underlyingTicker, p.id);
+    }
+  }
+
+  const linkPosition = (code: string | null, ticker: string | null): string | null => {
+    if (code) {
+      const byCode = positionByCode.get(normCode(code));
+      if (byCode) return byCode;
+    }
+    if (ticker) return positionByTicker.get(ticker) ?? null;
+    return null;
+  };
 
   return funds.map((f) => ({
     id: f.id,
@@ -80,7 +99,11 @@ export async function getVentureFunds(): Promise<VfFundItem[]> {
       bookAmount: toNum(h.bookAmount),
       marketValue: Number(h.marketValue),
       maturityDate: h.maturityDate ? isoDate(h.maturityDate) : null,
-      positionId: h.code ? (positionByCode.get(normCode(h.code)) ?? null) : null,
+      underlyingName: h.underlyingName,
+      underlyingTicker: h.underlyingTicker,
+      // 채권종목번호로 먼저 맞춰 보고, 없으면 기초자산 종목코드로 맞춘다 —
+      // 명세부의 채권번호가 비어 있어도 같은 회사의 보유 종목으로 이어진다.
+      positionId: linkPosition(h.code, h.underlyingTicker),
     })),
   }));
 }
