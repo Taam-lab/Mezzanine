@@ -46,6 +46,10 @@ export interface VfInvestmentInput {
 }
 
 export interface VfMetrics {
+  /** 투자일자 — 최초 납입일 YYYY-MM-DD. 납입 기록이 없으면 null. */
+  firstContributionDate: string | null;
+  /** 마지막 거래일 YYYY-MM-DD. */
+  lastTxnDate: string | null;
   /** 투자원금 — 납입금액 합계. */
   principal: number;
   contributedUnits: number;
@@ -131,8 +135,18 @@ export function computeVfMetrics(
   let ytdRedemption = 0;
   let ytdRedeemedUnits = 0;
   let ytdDistribution = 0;
+  let firstContributionDate: string | null = null;
+  let lastTxnDate: string | null = null;
 
   for (const t of txns) {
+    // 거래가 날짜순으로 들어온다는 보장이 없어 매번 비교한다 (YYYY-MM-DD 는 문자열 비교로 충분).
+    if (lastTxnDate === null || t.txnDate > lastTxnDate) lastTxnDate = t.txnDate;
+    if (
+      t.type === "CONTRIBUTION" &&
+      (firstContributionDate === null || t.txnDate < firstContributionDate)
+    ) {
+      firstContributionDate = t.txnDate;
+    }
     const ytd = yearOf(t.txnDate) === year;
     if (t.type === "CONTRIBUTION") {
       principal += t.amount;
@@ -203,6 +217,8 @@ export function computeVfMetrics(
       : unrealizedPnl + cumulativeRealized + cumulativeDistribution;
 
   return {
+    firstContributionDate,
+    lastTxnDate,
     principal,
     contributedUnits,
     redeemedUnits,
@@ -246,7 +262,21 @@ export function sumVfMetrics(rows: VfMetrics[]): VfMetrics {
       ? null
       : rows.reduce((a, m) => a + (pick(m) as number), 0);
 
+  // 합계 행의 투자일자는 가장 이른 납입일, 마지막 거래일은 가장 최근 거래일.
+  const minDate = (pick: (m: VfMetrics) => string | null) =>
+    rows.reduce<string | null>((acc, m) => {
+      const v = pick(m);
+      return v !== null && (acc === null || v < acc) ? v : acc;
+    }, null);
+  const maxDate = (pick: (m: VfMetrics) => string | null) =>
+    rows.reduce<string | null>((acc, m) => {
+      const v = pick(m);
+      return v !== null && (acc === null || v > acc) ? v : acc;
+    }, null);
+
   return {
+    firstContributionDate: minDate((m) => m.firstContributionDate),
+    lastTxnDate: maxDate((m) => m.lastTxnDate),
     principal: sum((m) => m.principal),
     contributedUnits: sum((m) => m.contributedUnits),
     redeemedUnits: sum((m) => m.redeemedUnits),
