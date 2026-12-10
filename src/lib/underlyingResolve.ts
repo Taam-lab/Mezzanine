@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { normalizeCompanyName } from "@/lib/underlyingExtract";
+import { isinToStockCode, normalizeCompanyName } from "@/lib/underlyingExtract";
 
 /**
  * 기초자산 회사명 → 종목코드.
@@ -14,7 +14,20 @@ import { normalizeCompanyName } from "@/lib/underlyingExtract";
  * 엉뚱한 종목코드가 박힌다. 확신이 없으면 코드 없이 이름만 둔다.
  */
 
-export type UnderlyingSource = "POSITION" | "NAVER" | "MANUAL" | "NONE";
+export type UnderlyingSource =
+  /** 채권종목번호(ISIN)에서 발행사 종목코드를 뽑아 상장 여부까지 확인 */
+  | "ISIN"
+  /** 이미 들고 있는 포지션의 기초자산과 이름이 같음 */
+  | "POSITION"
+  /** 네이버 종목검색에서 이름이 정확히 일치 */
+  | "NAVER"
+  /** 사람이 직접 지정 (EB 교환대상 등) */
+  | "MANUAL"
+  /** 찾지 못함 */
+  | "NONE";
+
+/** 채권종목번호로 캐시에 넣을 때 쓰는 키. 회사명 키와 섞이지 않는다. */
+export const isinKey = (isin: string) => `isin:${isin.trim().toUpperCase()}`;
 
 export interface UnderlyingHit {
   ticker: string | null;
@@ -37,6 +50,29 @@ interface NaverItem {
   code?: string;
   name?: string;
   typeCode?: string;
+}
+
+/**
+ * 종목코드로 조회. ISIN 에서 뽑아낸 코드가 실재하는 상장 종목인지 확인하는 용도다
+ * (비상장사가 발행한 채권이면 그런 코드가 없다).
+ */
+export async function lookupNaverByCode(
+  code: string,
+): Promise<{ ticker: string; market: string; name: string } | null> {
+  const url = `${NAVER_SEARCH}?query=${encodeURIComponent(code)}&target=stock`;
+  const res = await fetch(url, {
+    headers: NAVER_HEADERS,
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`네이버 종목검색 HTTP ${res.status}`);
+  const body = (await res.json()) as { result?: { items?: NaverItem[] } };
+  for (const it of body.result?.items ?? []) {
+    if (it.code === code && it.name && it.typeCode && DOMESTIC.has(it.typeCode)) {
+      return { ticker: it.code, market: it.typeCode, name: it.name };
+    }
+  }
+  return null;
 }
 
 /** 네이버 종목검색 — 이름이 정확히 일치하는 국내 상장 종목만 돌려준다. */
@@ -162,4 +198,176 @@ export async function resolveUnderlyings(
   }
 
   return { hits, looked, remaining, failed };
+}
+
+// ─── 보유종목 단위 해석 ─────────────────────────────────────────────────────
+
+export interface HoldingRef {
+  /** 명세부의 채권종목번호·주권코드 (ISIN) */
+  isin: string | null;
+  /** 종목명에서 뽑아낸 회사명 */
+  name: string | null;
+  /** CB | BW | EB | RCPS … (EB 는 교환대상이 발행사와 다를 수 있다) */
+  mezzType: string | null;
+}
+
+export interface HoldingHit extends UnderlyingHit {
+  /** 사람이 확인해 준 값인지 (EB 교환대상 확인 등) */
+  confirmed: boolean;
+  /** 찾아낸 회사의 현재 상장명. 상호가 바뀐 경우 명세부 표기와 다르다 (에스지이 → SG). */
+  listedName: string | null;
+}
+
+/**
+ * 보유종목의 기초자산을 푼다. 싼 것·정확한 것부터 본다.
+ *
+ *   1) 사람이 지정해 둔 값 (채권종목번호 기준) — 무조건 우선
+ *   2) 채권종목번호(ISIN)에서 뽑은 발행사 종목코드, 상장 종목인지 확인까지
+ *   3) 회사명 (캐시 → 보유 포지션 → 네이버)
+ *
+ * EB 는 2)로 찾아도 그건 **발행사**일 뿐이다. 교환대상이 다른 회사인 경우가 있어
+ * (다솔1EB → 에르코스 보통주) confirmed=false 로 돌려주고, 화면이 "교환대상 확인
+ * 필요" 를 띄운다. 1)로 지정하면 확인됨이 된다.
+ */
+export async function resolveHoldings(
+  items: HoldingRef[],
+  opts: { networkLimit?: number; delayMs?: number } = {},
+): Promise<{
+  hits: Map<string, HoldingHit>;
+  byIsin: Map<string, HoldingHit>;
+  looked: number;
+  remaining: number;
+  failed: string[];
+}> {
+  const { networkLimit = 40, delayMs = 120 } = opts;
+  const failed: string[] = [];
+  let looked = 0;
+  let budget = Math.max(0, networkLimit);
+
+  // ── 캐시 통째로 읽기 (행 수가 적어 한 번에 읽는 게 싸다) ──
+  const cached = await prisma.underlyingLookup.findMany();
+  const cache = new Map(cached.map((c) => [c.key, c]));
+  const fresh = new Map<string, { name: string; ticker: string | null; market: string | null; source: UnderlyingSource }>();
+
+  const put = (key: string, name: string, hit: UnderlyingHit) =>
+    fresh.set(key, { name, ticker: hit.ticker, market: hit.market, source: hit.source });
+
+  // ── ISIN 경로 ──
+  const byIsin = new Map<string, HoldingHit>();
+  const isins = [...new Set(items.map((i) => i.isin).filter((v): v is string => !!v))];
+  for (const isin of isins) {
+    const key = isinKey(isin);
+    const c = cache.get(key);
+    if (c) {
+      byIsin.set(isin, {
+        ticker: c.ticker,
+        market: c.market,
+        source: c.source as UnderlyingSource,
+        confirmed: c.source === "MANUAL",
+        listedName: c.ticker ? c.name : null,
+      });
+      continue;
+    }
+    const code = isinToStockCode(isin);
+    if (!code) continue;
+    if (budget <= 0) continue;
+    budget -= 1;
+    try {
+      const found = await lookupNaverByCode(code);
+      looked += 1;
+      const hit: UnderlyingHit = found
+        ? { ticker: found.ticker, market: found.market, source: "ISIN" }
+        : { ticker: null, market: null, source: "NONE" };
+      byIsin.set(isin, { ...hit, confirmed: false, listedName: found?.name ?? null });
+      put(key, found?.name ?? isin, hit);
+    } catch {
+      failed.push(isin);
+    }
+    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+  }
+
+  // ── 이름 경로 (ISIN 으로 못 푼 것만) ──
+  const needName = items.filter((i) => i.name && !byIsin.get(i.isin ?? "")?.ticker);
+  const wanted = new Map<string, string>();
+  for (const i of needName) {
+    const k = normalizeCompanyName(i.name as string);
+    if (k) wanted.set(k, i.name as string);
+  }
+  const hits = new Map<string, HoldingHit>();
+  for (const [k] of wanted) {
+    const c = cache.get(k);
+    if (c) {
+      hits.set(k, {
+        ticker: c.ticker,
+        market: c.market,
+        source: c.source as UnderlyingSource,
+        confirmed: c.source === "MANUAL",
+        listedName: c.ticker ? c.name : null,
+      });
+    }
+  }
+
+  const stillTodo = [...wanted.keys()].filter((k) => !hits.has(k));
+  if (stillTodo.length > 0) {
+    const positions = await prisma.position.findMany({
+      where: { isActive: true },
+      select: { underlyingCompanyName: true, underlyingTicker: true, underlyingMarket: true },
+    });
+    const byName = new Map<string, { ticker: string; market: string }>();
+    for (const p of positions) {
+      const k = normalizeCompanyName(p.underlyingCompanyName);
+      if (k && !byName.has(k)) {
+        byName.set(k, { ticker: p.underlyingTicker, market: p.underlyingMarket });
+      }
+    }
+    for (const k of stillTodo) {
+      const m = byName.get(k);
+      if (!m) continue;
+      const hit: UnderlyingHit = { ticker: m.ticker, market: m.market, source: "POSITION" };
+      hits.set(k, { ...hit, confirmed: false, listedName: null });
+      put(k, wanted.get(k) ?? k, hit);
+    }
+  }
+
+  const rest = [...wanted.keys()].filter((k) => !hits.has(k));
+  const remaining = Math.max(0, rest.length - budget);
+  for (const k of rest.slice(0, budget)) {
+    const name = wanted.get(k) as string;
+    try {
+      const found = await searchNaverTicker(name);
+      looked += 1;
+      const hit: UnderlyingHit = found
+        ? { ticker: found.ticker, market: found.market, source: "NAVER" }
+        : { ticker: null, market: null, source: "NONE" };
+      hits.set(k, { ...hit, confirmed: false, listedName: found?.name ?? null });
+      put(k, name, hit);
+    } catch {
+      failed.push(name);
+    }
+    if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+  }
+
+  // 새로 찾은 것만 캐시에 쓴다.
+  for (const [key, v] of fresh) {
+    await prisma.underlyingLookup.upsert({
+      where: { key },
+      create: { key, name: v.name, ticker: v.ticker, market: v.market, source: v.source },
+      update: { ticker: v.ticker, market: v.market, source: v.source },
+      select: { key: true },
+    });
+  }
+
+  return { hits, byIsin, looked, remaining, failed };
+}
+
+/** 한 보유종목의 결과를 고른다 — 지정값·ISIN 이 이름보다 앞선다. */
+export function pickHit(
+  item: HoldingRef,
+  r: { hits: Map<string, HoldingHit>; byIsin: Map<string, HoldingHit> },
+): HoldingHit | undefined {
+  const viaIsin = item.isin ? r.byIsin.get(item.isin) : undefined;
+  if (viaIsin?.confirmed) return viaIsin;
+  if (viaIsin?.ticker) return viaIsin;
+  const viaName = item.name ? r.hits.get(normalizeCompanyName(item.name)) : undefined;
+  return viaName ?? viaIsin;
 }

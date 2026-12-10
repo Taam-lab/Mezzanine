@@ -27,6 +27,14 @@ const TAIL_PAREN = /\s*[(（][^)）]{0,12}[)）]\s*$/;
 /** 우선주 표기: "삼성전자우", "현대차2우B", "(우)". */
 const PREFERRED_TAIL = /\s*(?:\d+)?우(?:B|신)?\s*$/;
 
+/**
+ * 주식 칸에 들어오는 권리·신주 표기.
+ * 명세부는 메자닌에서 나온 주식을 "에이팩트1신주인수(보)", "우리기술12전환(보)" 처럼
+ * 회차와 권리 종류를 붙여 적는다. 기초자산은 그 앞의 회사다.
+ */
+const RIGHTS_TAIL =
+  /\s*(?:제\s*)?\d*\s*(?:회차?)?\s*(?:상환전환우선주|전환우선주|우선주|신주인수권?|신주인수|전환신주|전환|공모신주|신주|인수권)\s*$/;
+
 const COMPANY_PREFIX = /^\s*(?:\(주\)|㈜|주식회사)\s*/;
 const COMPANY_SUFFIX = /\s*(?:\(주\)|㈜|주식회사)\s*$/;
 
@@ -60,8 +68,16 @@ export function extractUnderlyingName(
   s = s.replace(COMPANY_PREFIX, "").replace(COMPANY_SUFFIX, "");
 
   if (assetClass === "STOCK") {
-    s = s.replace(TAIL_PAREN, "").trim();
+    // "(보)", "(우)" 같은 꼬리 괄호 → 권리 표기 → 우선주 표기 순으로 벗긴다.
+    for (let i = 0; i < 3; i++) {
+      const before = s;
+      s = s.replace(TAIL_PAREN, "").trim();
+      s = s.replace(RIGHTS_TAIL, "").trim();
+      if (s === before) break;
+    }
     s = s.replace(PREFERRED_TAIL, "").trim();
+    // 권리 표기를 떼고 남은 회차 숫자
+    if (s !== rawName.trim()) s = s.replace(/\s*(?:제\s*)?\d{1,3}\s*(?:회차?)?\s*$/, "").trim();
     return cleanOrNull(s);
   }
 
@@ -98,4 +114,28 @@ function cleanOrNull(s: string): string | null {
   // 회사명이 아니라 사채 설명만 남은 경우
   if (/^(?:제\s*\d+|회차|사채|전환|교환|신주인수권)/.test(t)) return null;
   return t;
+}
+
+/**
+ * 한국 표준코드(ISIN)에서 발행사의 종목코드를 뽑는다.
+ *
+ *   주권   KR7 + 종목코드6 + 검증2      KR7477850002 → 477850 (마키나락스)
+ *   회사채 KR6 + 발행사5 + 1 + ...      KR6054542FB3 → 054540 (삼영엠텍)
+ *                                      KR6255221FC9 → 255220 (SG, 옛 에스지이)
+ *
+ * 이름으로 찾는 것보다 훨씬 정확하다 — 상호가 바뀐 회사(에스지이→SG)도 잡히고,
+ * 명세부마다 다른 표기에도 흔들리지 않는다. 실제 명세부 13건으로 확인했다.
+ *
+ * 다만 **교환사채(EB)는 발행사일 뿐 교환대상이 아니다.** 교환대상이 다른 회사인
+ * 경우가 있어(다솔1EB → 에르코스 보통주) EB 는 따로 확인해야 한다.
+ *
+ * 비상장사가 발행한 채권이면 여기서 나온 코드가 실재하지 않으므로,
+ * 쓰기 전에 그 코드가 상장 종목인지 반드시 확인한다 (underlyingResolve).
+ */
+export function isinToStockCode(isin: string | null | undefined): string | null {
+  if (!isin) return null;
+  const s = isin.trim().toUpperCase();
+  if (/^KR7\d{9}$/.test(s)) return s.slice(3, 9);
+  if (/^KR6\d{6}/.test(s) && s.length >= 12) return s.slice(3, 8) + "0";
+  return null;
 }

@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { extractUnderlyingName, normalizeCompanyName } from "@/lib/underlyingExtract";
-import { resolveUnderlyings } from "@/lib/underlyingResolve";
+import { extractUnderlyingName } from "@/lib/underlyingExtract";
+import { pickHit, resolveHoldings } from "@/lib/underlyingResolve";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -35,13 +35,21 @@ export async function POST(req: NextRequest) {
     if (force) await prisma.underlyingLookup.deleteMany({});
 
     const holdings = await prisma.ventureFundHolding.findMany({
-      select: { id: true, name: true, assetClass: true, underlyingName: true },
+      select: {
+        id: true,
+        name: true,
+        assetClass: true,
+        mezzType: true,
+        code: true,
+        underlyingName: true,
+      },
     });
 
     // ── 1) 이름 추출 (네트워크 없음) ──────────────────────────────────────
     const extracted = new Map<string, string | null>(); // holdingId → 회사명
     for (const h of holdings) extracted.set(h.id, extractUnderlyingName(h.name, h.assetClass));
 
+    // (아래 2)에서 상장명을 확인하면 그 이름으로 덮는다 — 상호가 바뀐 회사를 알아보게.
     const nameChanged = holdings.filter((h) => (extracted.get(h.id) ?? null) !== h.underlyingName);
     if (nameChanged.length > 0) {
       // 한 문장으로 몰아 쓴다 — 행마다 UPDATE 를 날리면 pgbouncer 왕복이 수백 번이 된다.
@@ -57,21 +65,40 @@ export async function POST(req: NextRequest) {
     }
 
     // ── 2) 종목코드 ────────────────────────────────────────────────────────
-    // 캐시·보유 포지션으로는 전부 풀고, 네이버는 이번 호출에서 limit 개까지만 묻는다.
+    // 채권종목번호(ISIN)에서 발행사 종목코드를 뽑는 쪽이 이름 매칭보다 정확하다.
+    // 네이버는 이번 호출에서 limit 번까지만 묻는다.
+    const refs = holdings.map((h) => ({
+      isin: h.code,
+      name: extracted.get(h.id) ?? null,
+      mezzType: h.mezzType,
+    }));
+    const resolved = await resolveHoldings(refs, { networkLimit: limit, delayMs: 120 });
+    const { looked, remaining, failed } = resolved;
     const names = [...new Set([...extracted.values()].filter((n): n is string => !!n))];
-    const { hits, looked, remaining, failed } = await resolveUnderlyings(names, {
-      networkLimit: limit,
-      delayMs: 120,
-    });
 
-    // 아직 못 물어본 회사는 건드리지 않는다 — 다음 호출에서 채운다.
-    // (hits 에 없는 이름까지 null 로 덮으면 이미 찾아 둔 종목코드가 지워진다.)
+    // 아직 못 물어본 종목은 건드리지 않는다 — 다음 호출에서 채운다.
+    // (결과가 없는 것까지 null 로 덮으면 이미 찾아 둔 종목코드가 지워진다.)
     const tickerUpdates: Array<{ id: string; ticker: string | null }> = [];
-    for (const h of holdings) {
-      const n = extracted.get(h.id);
-      const hit = n ? hits.get(normalizeCompanyName(n)) : undefined;
-      if (n && !hit) continue;
-      tickerUpdates.push({ id: h.id, ticker: hit?.ticker ?? null });
+    const nameUpdates: Array<{ id: string; name: string }> = [];
+    let ebUnconfirmed = 0;
+    holdings.forEach((h, i) => {
+      const hit = pickHit(refs[i], resolved);
+      if (!hit) return;
+      if (h.mezzType === "EB" && hit.ticker && !hit.confirmed) ebUnconfirmed += 1;
+      tickerUpdates.push({ id: h.id, ticker: hit.ticker });
+      // 상호가 바뀐 회사는 현재 상장명으로 바꿔 둔다 (에스지이20EB → SG).
+      if (hit.listedName && hit.listedName !== extracted.get(h.id)) {
+        nameUpdates.push({ id: h.id, name: hit.listedName });
+      }
+    });
+    if (nameUpdates.length > 0) {
+      await prisma.$executeRaw`
+        UPDATE venture_fund_holdings AS h
+           SET underlying_name = v.underlying_name
+          FROM (VALUES ${Prisma.join(
+            nameUpdates.map((u) => Prisma.sql`(${u.id}, ${u.name}::text)`),
+          )}) AS v(id, underlying_name)
+         WHERE h.id = v.id`;
     }
     if (tickerUpdates.length > 0) {
       await prisma.$executeRaw`
@@ -84,17 +111,19 @@ export async function POST(req: NextRequest) {
            AND h.underlying_ticker IS DISTINCT FROM v.underlying_ticker`;
     }
 
-    const resolvedCompanies = names.filter(
-      (n) => hits.get(normalizeCompanyName(n))?.ticker,
-    ).length;
+    const resolvedCompanies = new Set(
+      tickerUpdates.filter((u) => u.ticker).map((u) => u.ticker),
+    ).size;
     return NextResponse.json({
       holdings: holdings.length,
       /** 기초자산 이름을 뽑아낸 보유종목 수 */
       named: [...extracted.values()].filter(Boolean).length,
       /** 서로 다른 회사 수 */
       companies: names.length,
-      /** 그중 종목코드까지 찾은 회사 수 */
+      /** 종목코드를 찾은 서로 다른 회사 수 */
       resolvedCompanies,
+      /** 발행사 기준으로만 채워 둔 EB 수 — 교환대상 확인이 필요하다 */
+      ebUnconfirmed,
       /** 종목코드가 붙은 보유종목 수 */
       withTicker: tickerUpdates.filter((u) => u.ticker !== null).length,
       /** 이번에 네이버에 물어본 횟수 */
