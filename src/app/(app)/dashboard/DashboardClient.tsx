@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -13,6 +13,7 @@ import {
   Bell,
   RefreshCw,
   Newspaper,
+  ChartPie,
   FileText,
   ExternalLink,
   X,
@@ -28,6 +29,7 @@ import {
   startOfTodayKST,
 } from "@/lib/utils";
 import { notifyAlertsChanged } from "@/lib/alertEvents";
+import type { VfUnderlying } from "@/lib/ventureUnderlyingsQuery";
 
 interface DashboardStats {
   totalPositions: number;
@@ -247,9 +249,12 @@ const PRICE_IMPORTANT_PCT = 10;
 export default function DashboardClient({
   initialPositions,
   initialAlerts,
+  vfUnderlyings = [],
 }: {
   initialPositions: PositionSlim[];
   initialAlerts: DbAlertItem[];
+  /** 코벤펀드 명세부의 기초자산 종목 (평가금액 큰 순) */
+  vfUnderlyings?: VfUnderlying[];
 }) {
   const router = useRouter();
   const [stats, setStats] = useState<DashboardStats | null>(() =>
@@ -263,11 +268,55 @@ export default function DashboardClient({
   const [news, setNews] = useState<FeedItem[]>([]);
   const [disclosures, setDisclosures] = useState<FeedItem[]>([]);
   const [feedsLoading, setFeedsLoading] = useState(false);
+  const [vfNews, setVfNews] = useState<FeedItem[]>([]);
+  const [vfDisclosures, setVfDisclosures] = useState<FeedItem[]>([]);
+  const [vfLoading, setVfLoading] = useState(vfUnderlyings.length > 0);
   const [alertList, setAlertList] = useState<UiAlert[]>(() =>
     initialAlerts.map(toUiAlert),
   );
   const [positions, setPositions] = useState<PositionSlim[]>(initialPositions);
   const [livePrices, setLivePrices] = useState<Record<string, number>>({});
+
+  // 코벤펀드 기초자산 공시·뉴스.
+  // 보유 종목 피드가 먼저 자리를 잡은 뒤에 가져온다 — 둘을 동시에 쏘면 느린 쪽이
+  // 앞쪽 화면까지 붙잡는다. 이 섹션은 화면 맨 아래라 조금 늦게 채워져도 된다.
+  const vfEntries = useMemo(
+    () =>
+      vfUnderlyings
+        .map((u) => `${u.ticker}:${encodeURIComponent(u.name)}`)
+        .join(","),
+    [vfUnderlyings],
+  );
+  useEffect(() => {
+    if (!vfEntries) {
+      setVfLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetch(`/api/dashboard/feed?tickers=${vfEntries}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { news?: FeedItem[]; disclosures?: FeedItem[] } | null) => {
+          if (cancelled || !d) return;
+          setVfNews(d.news ?? []);
+          setVfDisclosures(d.disclosures ?? []);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setVfLoading(false);
+        });
+    }, 1200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [vfEntries]);
+
+  /** 종목코드 → 그 종목을 담고 있는 펀드 이름 */
+  const vfFundsByTicker = useMemo(
+    () => new Map(vfUnderlyings.map((u) => [u.ticker, u.funds])),
+    [vfUnderlyings],
+  );
 
   // 헤더 뱃지 재계산 + 30초 라우터 캐시에 남은 옛 대시보드(삭제한 알림 포함) 폐기.
   // 화면 state 는 이미 지웠으므로 refresh 로 props 가 바뀌어도 보이는 건 그대로다.
@@ -1101,6 +1150,115 @@ export default function DashboardClient({
           </CardContent>
         </Card>
       )}
+
+      {/* 코벤펀드 보유종목 소식 — 명세부 기초자산의 공시·뉴스 (화면 맨 아래) */}
+      {vfUnderlyings.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ChartPie className="h-4 w-4 text-[#0A2A5E]" />
+              코벤펀드 보유종목 소식
+            </CardTitle>
+            <div className="flex items-center gap-2 text-xs text-gray-400">
+              {vfLoading && <span>불러오는 중...</span>}
+              <span>기초자산 {vfUnderlyings.length}종목</span>
+              <Link href="/venture-funds/statements" className="text-[#0A2A5E] hover:underline">
+                명세부
+              </Link>
+            </div>
+          </CardHeader>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 lg:divide-x divide-gray-100">
+            <VfFeedList
+              label="최근 공시"
+              icon={<FileText className="h-3.5 w-3.5 text-gray-400" />}
+              items={vfDisclosures}
+              loading={vfLoading}
+              fundsByTicker={vfFundsByTicker}
+              empty="최근 공시가 없습니다."
+            />
+            <VfFeedList
+              label="뉴스"
+              icon={<Newspaper className="h-3.5 w-3.5 text-gray-400" />}
+              items={vfNews}
+              loading={vfLoading}
+              fundsByTicker={vfFundsByTicker}
+              empty="최근 뉴스가 없습니다."
+            />
+          </div>
+
+          <div className="px-5 py-2.5 border-t border-gray-50 text-xs text-gray-400">
+            평가금액이 큰 기초자산부터 가져옵니다. 종목코드를 찾지 못한 보유종목은 빠집니다 —
+            명세부 탭의 &ldquo;기초자산 찾기&rdquo;로 채울 수 있습니다.
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/** 코벤펀드 기초자산의 공시·뉴스 한 열. 어느 펀드가 담고 있는지 같이 보여 준다. */
+function VfFeedList({
+  label,
+  icon,
+  items,
+  loading,
+  fundsByTicker,
+  empty,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  items: FeedItem[];
+  loading: boolean;
+  fundsByTicker: Map<string, string[]>;
+  empty: string;
+}) {
+  return (
+    <div>
+      <div className="px-5 pt-3 pb-1.5 flex items-center gap-1.5 text-xs font-semibold text-gray-500">
+        {icon}
+        {label}
+        {items.length > 0 && <span className="font-normal text-gray-400">{items.length}</span>}
+      </div>
+      <div className="divide-y divide-gray-50 max-h-[360px] overflow-y-auto">
+        {items.length === 0 ? (
+          <div className="px-5 py-8 text-center text-sm text-gray-400">
+            {loading ? "불러오는 중..." : empty}
+          </div>
+        ) : (
+          items.map((it, i) => {
+            const funds = fundsByTicker.get(it.ticker) ?? [];
+            return (
+              <a
+                key={`${it.url}-${i}`}
+                href={it.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block px-5 py-3 hover:bg-gray-50 transition-colors"
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-xs font-medium text-[#0A2A5E]">{it.companyName}</span>
+                  {funds.length > 0 && (
+                    <span
+                      className="text-xs text-gray-400 truncate max-w-[200px]"
+                      title={funds.join(", ")}
+                    >
+                      · {funds.length === 1 ? funds[0] : `${funds[0]} 외 ${funds.length - 1}`}
+                    </span>
+                  )}
+                  <span className="text-xs text-gray-400 tabular-nums ml-auto flex-shrink-0">
+                    {it.date}
+                  </span>
+                </div>
+                <p className="text-sm text-gray-800 line-clamp-2">
+                  {it.title}
+                  <ExternalLink className="inline h-3 w-3 text-gray-300 ml-1" />
+                </p>
+              </a>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

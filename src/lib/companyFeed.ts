@@ -28,13 +28,20 @@ interface CacheEntry<T> {
   value: T;
 }
 const CACHE_TTL_MS = 90_000;
+/**
+ * 빈 결과는 짧게만 캐시한다.
+ * 조회가 한 번 실패해 빈 배열이 들어가면 90초 동안 그 종목 칸이 통째로 비어 보였다
+ * (실패와 "정말 공시가 없음" 이 구분되지 않는다). 짧게 두면 다음 새로고침에 다시 받는다.
+ */
+const EMPTY_CACHE_TTL_MS = 10_000;
 const newsCache = new Map<string, CacheEntry<FeedItem[]>>();
 const disclosureCache = new Map<string, CacheEntry<FeedItem[]>>();
 
 function getCached<T>(map: Map<string, CacheEntry<T>>, key: string): T | null {
   const hit = map.get(key);
   if (!hit) return null;
-  if (Date.now() - hit.ts > CACHE_TTL_MS) {
+  const ttl = Array.isArray(hit.value) && hit.value.length === 0 ? EMPTY_CACHE_TTL_MS : CACHE_TTL_MS;
+  if (Date.now() - hit.ts > ttl) {
     map.delete(key);
     return null;
   }
@@ -48,6 +55,13 @@ function setCached<T>(map: Map<string, CacheEntry<T>>, key: string, value: T) {
 // ─────────────────────────────────────────────
 // HTTP fetch — 짧은 타임아웃, 인코딩 자동 감지
 // ─────────────────────────────────────────────
+const FEED_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml,application/xml",
+  "Accept-Language": "ko-KR,ko;q=0.9",
+};
+
 async function fetchText(url: string, timeout = 3500): Promise<string | null> {
   try {
     const res = await fetch(url, {
@@ -230,46 +244,87 @@ export async function fetchCompanyDisclosures(
     }
   }
 
-  // Naver 폴백
-  const url = `https://finance.naver.com/item/news_notice.naver?code=${ticker}&page=1`;
-  const html = await fetchText(url, 4000);
-  if (!html) {
-    setCached(disclosureCache, cacheKey, []);
+  // DART 통합검색 폴백 — 종목코드로 바로 찾는다 (API 키도 corp_code 도 필요 없다).
+  //
+  // 예전 폴백은 네이버 금융의 공시 목록(news_notice.naver)이었는데 지금은 410 Gone 이다.
+  // 그래서 corp_code 가 없는 종목(코벤펀드 기초자산 등)은 공시가 통째로 비어 있었다.
+  const items = await fetchDartDisclosuresByStockCode(ticker, companyName, { days, limit });
+  setCached(disclosureCache, cacheKey, items);
+  return items;
+}
+
+/**
+ * DART 공시통합검색을 종목코드로 조회한다.
+ *
+ * 공개 화면이 쓰는 그대로라 인증이 필요 없고, 회사명 대신 6자리 종목코드를 넣어도
+ * 그 회사 공시가 나온다. 상호가 바뀐 회사(에스지이 → SG)도 코드로 찾으므로 안전하다.
+ */
+export async function fetchDartDisclosuresByStockCode(
+  ticker: string,
+  companyName: string,
+  { days = 30, limit = 12 }: { days?: number; limit?: number } = {},
+): Promise<FeedItem[]> {
+  if (!/^\d{6}$/.test(ticker)) return [];
+  const body = new URLSearchParams({
+    currentPage: "1",
+    maxResults: String(Math.min(Math.max(limit, 10), 100)),
+    textCrpNm: ticker,
+    startDate: kstYmdCompact(days),
+    endDate: kstYmdCompact(0),
+  });
+
+  let html: string;
+  try {
+    const res = await fetch("https://dart.fss.or.kr/dsab007/detailSearch.ax", {
+      method: "POST",
+      headers: {
+        ...FEED_HEADERS,
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        Referer: "https://dart.fss.or.kr/dsab007/main.do",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    html = await res.text();
+  } catch {
     return [];
   }
 
   const items: FeedItem[] = [];
-  const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/g;
-  let m: RegExpExecArray | null;
-  while ((m = rowRe.exec(html)) !== null && items.length < limit) {
+  for (const m of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
+    if (items.length >= limit) break;
     const row = m[1];
-    if (!row.includes('class="title"')) continue;
-    const titleMatch = row.match(
-      /<td[^>]*class=["']?title["']?[^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/,
-    );
-    const dateMatch = row.match(/<td[^>]*class=["']?date["']?[^>]*>([\s\S]*?)<\/td>/);
-    if (!titleMatch) continue;
-
-    let href = titleMatch[1];
-    if (href.startsWith("/")) href = `https://finance.naver.com${href}`;
-    const rcpMatch = href.match(/rcpNo=(\d+)/i);
-    if (rcpMatch) href = `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rcpMatch[1]}`;
-
-    const title = decodeHtmlEntities(titleMatch[2].replace(/<[^>]+>/g, "").trim());
-    const date = dateMatch ? dateMatch[1].replace(/<[^>]+>/g, "").trim() : "";
-    if (title) {
-      items.push({
-        title,
-        url: href,
-        date,
-        isoDate: toIsoLoose(date),
-        ticker,
-        companyName,
-        rcpNo: rcpMatch?.[1],
-      });
-    }
+    const rcp = row.match(/rcpNo=(\d{14})/);
+    if (!rcp) continue;
+    // 보고서명: rcpNo 앵커 안의 글자 ("[기재정정]" 같은 머리표 포함)
+    const anchor = row.match(/<a[^>]*rcpNo=\d{14}[^>]*>([\s\S]*?)<\/a>/);
+    const title = decodeHtmlEntities((anchor?.[1] ?? "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title) continue;
+    const date = (row.match(/<td[^>]*>\s*(\d{4}\.\d{2}\.\d{2})\s*<\/td>/)?.[1] ?? "").trim();
+    // 공시대상회사 — 상호가 바뀌었으면 명세부 표기보다 이쪽이 맞다.
+    const corpName = decodeHtmlEntities(
+      row.match(/title="([^"]+) 기업개황/)?.[1] ?? "",
+    ).trim();
+    items.push({
+      title,
+      url: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rcp[1]}`,
+      date,
+      isoDate: toIsoLoose(date),
+      ticker,
+      companyName: corpName || companyName,
+      rcpNo: rcp[1],
+    });
   }
-
-  setCached(disclosureCache, cacheKey, items);
   return items;
+}
+
+/** 오늘(KST)에서 daysAgo 일 전 날짜를 YYYYMMDD 로. */
+function kstYmdCompact(daysAgo: number): string {
+  const d = new Date(Date.now() + 9 * 3600_000 - daysAgo * 86_400_000);
+  return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
