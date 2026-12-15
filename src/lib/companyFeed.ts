@@ -221,33 +221,30 @@ export async function fetchCompanyDisclosures(
   if (hit) return hit;
 
   const apiKey = process.env.DART_API_KEY;
-  if (apiKey) {
-    // corpCode 가 아직 없는 레거시 행은 그대로 Naver 폴백으로 떨어진다.
-    // resolveCorpCodeByRcpNo 백필을 여기서 돌리면 DART 페이지네이션 탐색이
-    // 페이지 로드를 막으므로, 백필은 등록 시점(parse-disclosure)과
-    // 스케줄 작업에 맡긴다.
-    if (corpCode) {
-      const dart = await fetchDartDisclosuresByCorpCode(corpCode, apiKey, days);
-      if (dart.length > 0) {
-        const items: FeedItem[] = dart.slice(0, limit).map((d) => ({
-          title: d.title,
-          url: d.url,
-          date: d.date,
-          isoDate: d.isoDate,
-          ticker,
-          companyName,
-          rcpNo: d.rcpNo,
-        }));
-        setCached(disclosureCache, cacheKey, items);
-        return items;
-      }
-    }
+  if (apiKey && corpCode) {
+    // 공식 API 는 서버에서 안정적으로 되는 유일한 길이다. 결과가 비어 있어도
+    // 그대로 믿는다 — 여기서 또 웹사이트 검색까지 때리면 공시가 없는 종목마다
+    // 5초씩 더 쓰고, 그 합이 라우트 제한시간을 넘긴다.
+    const dart = await fetchDartDisclosuresByCorpCode(corpCode, apiKey, days);
+    const items: FeedItem[] = dart.slice(0, limit).map((d) => ({
+      title: d.title,
+      url: d.url,
+      date: d.date,
+      isoDate: d.isoDate,
+      ticker,
+      companyName,
+      rcpNo: d.rcpNo,
+    }));
+    setCached(disclosureCache, cacheKey, items);
+    return items;
   }
 
-  // DART 통합검색 폴백 — 종목코드로 바로 찾는다 (API 키도 corp_code 도 필요 없다).
+  // corp_code 를 아직 모르는 종목만 웹사이트 검색으로 떨어진다.
   //
-  // 예전 폴백은 네이버 금융의 공시 목록(news_notice.naver)이었는데 지금은 410 Gone 이다.
-  // 그래서 corp_code 가 없는 종목(코벤펀드 기초자산 등)은 공시가 통째로 비어 있었다.
+  // dart.fss.or.kr(웹사이트)은 데이터센터에서 부르면 막히는 듯하다 — 보유 종목
+  // (corp_code 있음)은 공시가 나오는데 코벤펀드 기초자산(corp_code 없음)만
+  // 비어 있었다. 그래서 이건 보조 수단일 뿐이고, 제대로 된 해법은
+  // 기초자산 찾기에서 corp_code 를 미리 채워 두는 것이다 (dartCorpCode.ts).
   const items = await fetchDartDisclosuresByStockCode(ticker, companyName, { days, limit });
   setCached(disclosureCache, cacheKey, items);
   return items;

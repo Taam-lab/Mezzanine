@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { extractUnderlyingName } from "@/lib/underlyingExtract";
 import { pickHit, resolveHoldings } from "@/lib/underlyingResolve";
+import { fetchCorpCodeIndex } from "@/lib/dartCorpCode";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -23,6 +24,37 @@ const bodySchema = z.object({
   /** 캐시를 무시하고 다시 조회 */
   force: z.boolean().default(false),
 });
+
+/**
+ * 종목코드는 찾았는데 DART 기업고유번호가 비어 있는 기초자산을 채운다.
+ * corpCode.xml 한 번이면 전부 들어 있다. 키가 없거나 받기 실패하면 0 을 돌려주고
+ * 그냥 넘어간다 — 공시만 비는 것이지 다른 기능은 멀쩡하다.
+ */
+async function fillCorpCodes(): Promise<number> {
+  const apiKey = process.env.DART_API_KEY;
+  if (!apiKey) return 0;
+  const need = await prisma.underlyingLookup.findMany({
+    where: { ticker: { not: null }, corpCode: null },
+    select: { key: true, ticker: true },
+  });
+  if (need.length === 0) return 0;
+
+  const index = await fetchCorpCodeIndex(apiKey);
+  if (!index) return 0;
+
+  let filled = 0;
+  for (const row of need) {
+    const hit = index.get(row.ticker as string);
+    if (!hit) continue;
+    await prisma.underlyingLookup.update({
+      where: { key: row.key },
+      data: { corpCode: hit.corpCode },
+      select: { key: true },
+    });
+    filled += 1;
+  }
+  return filled;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -111,6 +143,11 @@ export async function POST(req: NextRequest) {
            AND h.underlying_ticker IS DISTINCT FROM v.underlying_ticker`;
     }
 
+    // ── 3) DART 기업고유번호 ───────────────────────────────────────────────
+    // 공시는 공식 API(corp_code 필요)로만 서버에서 안정적으로 가져올 수 있다.
+    // 여기서 한 번 채워 두면 대시보드는 저장된 값만 읽으면 된다.
+    const corpCodeFilled = await fillCorpCodes();
+
     const resolvedCompanies = new Set(
       tickerUpdates.filter((u) => u.ticker).map((u) => u.ticker),
     ).size;
@@ -124,6 +161,8 @@ export async function POST(req: NextRequest) {
       resolvedCompanies,
       /** 발행사 기준으로만 채워 둔 EB 수 — 교환대상 확인이 필요하다 */
       ebUnconfirmed,
+      /** 이번에 DART 기업고유번호를 채운 회사 수 (공시 조회에 필요) */
+      corpCodeFilled,
       /** 종목코드가 붙은 보유종목 수 */
       withTicker: tickerUpdates.filter((u) => u.ticker !== null).length,
       /** 이번에 네이버에 물어본 횟수 */

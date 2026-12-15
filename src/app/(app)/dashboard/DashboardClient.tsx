@@ -312,6 +312,12 @@ export default function DashboardClient({
     };
   }, [vfEntries]);
 
+  /** 공시를 아직 가져올 수 없는 종목 수 (DART 기업고유번호 미확보) */
+  const vfNoCorpCode = useMemo(
+    () => vfUnderlyings.filter((u) => !u.hasCorpCode).length,
+    [vfUnderlyings],
+  );
+
   /** 종목코드 → 그 종목을 담고 있는 펀드 이름 */
   const vfFundsByTicker = useMemo(
     () => new Map(vfUnderlyings.map((u) => [u.ticker, u.funds])),
@@ -1188,8 +1194,17 @@ export default function DashboardClient({
           </div>
 
           <div className="px-5 py-2.5 border-t border-gray-50 text-xs text-gray-400">
-            평가금액이 큰 기초자산부터 가져옵니다. 종목코드를 찾지 못한 보유종목은 빠집니다 —
-            명세부 탭의 &ldquo;기초자산 찾기&rdquo;로 채울 수 있습니다.
+            {vfNoCorpCode > 0 ? (
+              <>
+                {vfNoCorpCode}종목은 아직 공시를 가져올 수 없습니다 (DART 기업고유번호 미확보).
+                명세부 탭의 <b className="text-gray-500">기초자산 찾기</b>를 한 번 눌러 주세요.
+              </>
+            ) : (
+              <>
+                평가금액이 큰 기초자산부터 가져옵니다. 종목코드를 찾지 못한 보유종목은 빠집니다 —
+                명세부 탭의 &ldquo;기초자산 찾기&rdquo;로 채울 수 있습니다.
+              </>
+            )}
           </div>
         </Card>
       )}

@@ -271,6 +271,7 @@ function UnderlyingButton({ onDone, disabled }: { onDone: () => void; disabled?:
         resolvedCompanies: number;
         withTicker: number;
         ebUnconfirmed?: number;
+        corpCodeFilled?: number;
       } | null = null;
       // 남은 게 없을 때까지 이어 부른다. 무한루프 방지로 횟수 상한을 둔다.
       for (let i = 0; i < 20; i++) {
@@ -290,9 +291,11 @@ function UnderlyingButton({ onDone, disabled }: { onDone: () => void; disabled?:
       }
       if (last) {
         const eb = last.ebUnconfirmed ?? 0;
+        const corp = last.corpCodeFilled ?? 0;
         setNote(
           `보유종목 ${last.withTicker}건에 종목코드 반영` +
             (looked ? ` · 새로 조회 ${looked}건` : "") +
+            (corp ? ` · 공시용 기업코드 ${corp}건` : "") +
             (eb ? ` · EB ${eb}건 교환대상 확인 필요` : ""),
         );
       }

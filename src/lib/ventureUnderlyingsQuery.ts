@@ -19,9 +19,20 @@ export interface VfUnderlying {
   marketValue: number;
   /** 메자닌이면 CB | BW | EB, 주식이면 null */
   mezzTypes: string[];
+  /**
+   * DART 기업고유번호를 확보했는지.
+   * 공시는 공식 API(corp_code 필요)로만 서버에서 안정적으로 가져올 수 있어서,
+   * 이게 false 인 종목은 공시가 비어 보인다. 화면에서 그 이유를 알려 준다.
+   */
+  hasCorpCode: boolean;
 }
 
 export async function getVentureUnderlyings(limit = 20): Promise<VfUnderlying[]> {
+  const corpCodes = await prisma.underlyingLookup
+    .findMany({ where: { corpCode: { not: null } }, select: { ticker: true } })
+    .catch(() => [] as { ticker: string | null }[]);
+  const haveCorpCode = new Set(corpCodes.map((c) => c.ticker).filter(Boolean) as string[]);
+
   const rows = await prisma.ventureFundHolding.findMany({
     where: { underlyingTicker: { not: null } },
     select: {
@@ -43,6 +54,7 @@ export async function getVentureUnderlyings(limit = 20): Promise<VfUnderlying[]>
       funds: [],
       marketValue: 0,
       mezzTypes: [],
+      hasCorpCode: haveCorpCode.has(ticker),
     };
     cur.marketValue += Number(r.marketValue);
     if (!cur.funds.includes(r.fund.name)) cur.funds.push(r.fund.name);

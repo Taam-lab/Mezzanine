@@ -45,7 +45,21 @@ async function loadCorpCodeMap(tickers: string[]): Promise<Map<string, string>> 
       }
     }
   } catch {
-    // DB 문제 → 전부 Naver 폴백
+    // DB 문제 → corp_code 없이 진행
+  }
+
+  // 보유 종목이 아닌 코벤펀드 기초자산은 여기에 corp_code 가 들어 있다
+  // (명세부 탭의 "기초자산 찾기" 가 채운다).
+  try {
+    const rows = await prisma.underlyingLookup.findMany({
+      where: { ticker: { in: tickers }, corpCode: { not: null } },
+      select: { ticker: true, corpCode: true },
+    });
+    for (const r of rows) {
+      if (r.ticker && r.corpCode && !map.has(r.ticker)) map.set(r.ticker, r.corpCode);
+    }
+  } catch {
+    // 테이블이 아직 없거나(마이그레이션 전) DB 문제 → 건너뛴다
   }
   return map;
 }
