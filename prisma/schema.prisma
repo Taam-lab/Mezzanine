@@ -384,6 +384,8 @@ model UnderlyingLookup {
   name      String // 조회에 쓴 이름 원형
   ticker    String?
   market    String? // KOSPI | KOSDAQ | ...
+  /// DART 기업고유번호. 공시는 공식 API(corp_code 필요)로만 안정적으로 가져올 수 있다.
+  corpCode  String?  @map("corp_code")
   /// POSITION | NAVER | MANUAL | NONE
   source    String
   updatedAt DateTime @updatedAt @map("updated_at")
