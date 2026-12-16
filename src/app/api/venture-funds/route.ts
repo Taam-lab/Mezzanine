@@ -44,6 +44,8 @@ const statementSchema = z.object({
   baseDate: isoDate,
   nav: money.nullable(),
   navPerUnit: z.number().finite().nullable(),
+  setupAmount: money.nullable().optional(),
+  units: z.number().finite().nonnegative().nullable().optional(),
   sourceFormat: z.enum(["TWO_LINE", "FLAT"]),
   sourceFileName: z.string().max(255).nullable(),
   holdings: z.array(holdingSchema).min(1, "보유종목이 없습니다.").max(2000),
@@ -126,6 +128,9 @@ export async function POST(req: NextRequest) {
         baseDate: dateOnly(s.baseDate),
         nav: s.nav === null ? null : BigInt(s.nav),
         navPerUnit: s.navPerUnit,
+        setupAmount:
+          s.setupAmount === null || s.setupAmount === undefined ? null : BigInt(s.setupAmount),
+        units: s.units ?? null,
         sourceFormat: s.sourceFormat,
         sourceFileName: s.sourceFileName,
       };

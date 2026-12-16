@@ -160,6 +160,8 @@ export default function UploadStatementsDialog({
             baseDate: it.st.baseDate,
             nav: it.st.nav,
             navPerUnit: it.st.navPerUnit,
+            setupAmount: it.st.setupAmount,
+            units: it.st.units,
             sourceFormat: it.st.format,
             sourceFileName: it.fileName,
             holdings: it.st.holdings,

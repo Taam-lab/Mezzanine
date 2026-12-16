@@ -48,6 +48,10 @@ export interface VfFundItem {
   baseDate: string;
   nav: number | null;
   navPerUnit: number | null;
+  /** 출자원금 — 명세부에 설정액·원본액이 적혀 있을 때만. */
+  setupAmount: number | null;
+  /** 출자좌수 — 명세부에 좌수가 적혀 있을 때만. */
+  units: number | null;
   sourceFileName: string | null;
   holdings: VfHoldingItem[];
 }
@@ -107,6 +111,8 @@ export async function getVentureFunds(): Promise<VfFundItem[]> {
     baseDate: isoDate(f.baseDate),
     nav: toNum(f.nav),
     navPerUnit: f.navPerUnit,
+    setupAmount: toNum(f.setupAmount),
+    units: f.units,
     sourceFileName: f.sourceFileName,
     holdings: f.holdings.map((h) => ({
       id: h.id,

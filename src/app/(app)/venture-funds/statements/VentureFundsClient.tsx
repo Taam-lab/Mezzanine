@@ -89,6 +89,19 @@ function summarize(st: VfFundItem): FundSummary {
   return { byGroup, totalMv, invested, base: st.nav ?? totalMv };
 }
 
+/**
+ * 출자원금. 명세부에 설정액·원본액·좌수가 적혀 있으면 그 값을 쓴다.
+ * 없으면 순자산 ÷ 기준가 로 좌수를 역산한다 — 한국 사모펀드는 1좌가 1원이라
+ * 좌수가 곧 원본액이다. 역산한 값은 기준가 소수점 자리수만큼 오차가 있어 표시에
+ * 별표를 붙인다.
+ */
+function contributed(f: VfFundItem): { value: number | null; derived: boolean } {
+  if (f.setupAmount !== null) return { value: f.setupAmount, derived: false };
+  if (f.units !== null) return { value: f.units, derived: false };
+  if (f.nav !== null && f.navPerUnit) return { value: (f.nav / f.navPerUnit) * 1000, derived: true };
+  return { value: null, derived: false };
+}
+
 function pnlOf(acq: number | null, mv: number): { pnl: number | null; rate: number | null } {
   if (!acq) return { pnl: null, rate: null };
   const pnl = mv - acq;
@@ -643,13 +656,27 @@ function FundOverview({
 }) {
   const totals = useMemo(() => {
     let nav = 0;
+    let contributedSum = 0;
+    let contributedKnown = false;
+    let contributedDerived = false;
     const byGroup: Record<ViewGroup, number> = { BOND: 0, STOCK: 0, OTHER: 0 };
     for (const f of funds) {
       const sum = summaries.get(f.id)!;
       nav += sum.base;
+      const c = contributed(f);
+      if (c.value !== null) {
+        contributedSum += c.value;
+        contributedKnown = true;
+        if (c.derived) contributedDerived = true;
+      }
       for (const g of VIEW_GROUPS) byGroup[g] += sum.byGroup[g].mv;
     }
-    return { nav, byGroup };
+    return {
+      nav,
+      byGroup,
+      contributed: contributedKnown ? contributedSum : null,
+      contributedDerived,
+    };
   }, [funds, summaries]);
 
   const share = (v: number, base: number) => (base ? (v / base) * 100 : null);
@@ -662,6 +689,7 @@ function FundOverview({
             <tr className="border-b border-gray-100 bg-gray-50 text-xs font-semibold text-gray-500">
               <th className="px-4 py-3 text-left whitespace-nowrap">펀드</th>
               <th className="px-4 py-3 text-left whitespace-nowrap">기준일</th>
+              <th className="px-4 py-3 text-right whitespace-nowrap">출자원금</th>
               <th className="px-4 py-3 text-right whitespace-nowrap">순자산</th>
               <th className="px-4 py-3 text-right whitespace-nowrap">기준가</th>
               {VIEW_GROUPS.map((g) => (
@@ -703,6 +731,7 @@ function FundOverview({
                   <td className="px-4 py-3 tabular-nums text-gray-700 whitespace-nowrap">
                     {fmtDate(f.baseDate)}
                   </td>
+                  <ContributedCell fund={f} />
                   <td className="px-4 py-3 text-right tabular-nums font-medium text-gray-900 whitespace-nowrap">
                     {eok(sum.base)}
                     {f.nav === null && (
@@ -738,6 +767,23 @@ function FundOverview({
                   합계 {funds.length}개 펀드
                 </td>
                 <td className="px-4 py-3 text-right tabular-nums text-gray-900 whitespace-nowrap">
+                  {totals.contributed === null ? (
+                    <span className="text-gray-300">-</span>
+                  ) : (
+                    <>
+                      {eok(totals.contributed)}
+                      {totals.contributedDerived && (
+                        <span
+                          className="ml-0.5 font-normal text-gray-400"
+                          title="일부 펀드는 명세부에 출자원금이 없어 순자산 ÷ 기준가로 역산한 값입니다"
+                        >
+                          *
+                        </span>
+                      )}
+                    </>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-right tabular-nums text-gray-900 whitespace-nowrap">
                   {eok(totals.nav)}
                 </td>
                 <td className="px-4 py-3" />
@@ -755,6 +801,30 @@ function FundOverview({
         </table>
       </div>
     </div>
+  );
+}
+
+/** 출자원금 칸. 역산한 값이면 별표로 구분한다. */
+function ContributedCell({ fund }: { fund: VfFundItem }) {
+  const { value, derived } = contributed(fund);
+  return (
+    <td className="px-4 py-3 text-right tabular-nums text-gray-900 whitespace-nowrap">
+      {value === null ? (
+        <span className="text-gray-300">-</span>
+      ) : (
+        <>
+          {eok(value)}
+          {derived && (
+            <span
+              className="ml-0.5 text-gray-400"
+              title="명세부에 출자원금(설정액·좌수)이 없어 순자산 ÷ 기준가로 역산한 값입니다"
+            >
+              *
+            </span>
+          )}
+        </>
+      )}
+    </td>
   );
 }
 
