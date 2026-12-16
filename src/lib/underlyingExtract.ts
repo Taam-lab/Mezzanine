@@ -119,7 +119,8 @@ function cleanOrNull(s: string): string | null {
 /**
  * 한국 표준코드(ISIN)에서 발행사의 종목코드를 뽑는다.
  *
- *   주권   KR7 + 종목코드6 + 검증2      KR7477850002 → 477850 (마키나락스)
+ *   주권   KR? + 종목코드6 + 검증3      KR7477850002 → 477850 (마키나락스)
+ *                                      KR70053F0003 → 0053F0 (티앤이코리아)
  *   회사채 KR6 + 발행사5 + 1 + ...      KR6054542FB3 → 054540 (삼영엠텍)
  *                                      KR6255221FC9 → 255220 (SG, 옛 에스지이)
  *
@@ -135,7 +136,11 @@ function cleanOrNull(s: string): string | null {
 export function isinToStockCode(isin: string | null | undefined): string | null {
   if (!isin) return null;
   const s = isin.trim().toUpperCase();
-  if (/^KR7\d{9}$/.test(s)) return s.slice(3, 9);
-  if (/^KR6\d{6}/.test(s) && s.length >= 12) return s.slice(3, 8) + "0";
+  // 회사채: 발행사 코드 5자리 + 회차. 보통주 코드는 끝이 0 이다.
+  if (/^KR6[0-9A-Z]{6}/.test(s) && s.length >= 12) return s.slice(3, 8) + "0";
+  // 주권·신주인수권·전환신주 등: 4~9번째 여섯 글자가 곧 종목코드.
+  //   KR7477850002 → 477850   KR70053F0003 → 0053F0 (티앤이코리아)
+  //   KRX200470013 → 200470   KRB0231Y0003 → 0231Y0 (신영스팩12호)
+  if (/^KR[0-9A-Z]{10}$/.test(s)) return s.slice(3, 9);
   return null;
 }

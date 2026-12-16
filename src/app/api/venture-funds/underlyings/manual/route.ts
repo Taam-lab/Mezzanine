@@ -19,7 +19,12 @@ export const runtime = "nodejs";
 const bodySchema = z.object({
   /** 명세부의 채권종목번호·주권코드 */
   isin: z.string().trim().min(6).max(20),
-  ticker: z.string().trim().regex(/^\d{6}$/, "종목코드는 숫자 6자리입니다.").optional(),
+  ticker: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[0-9][0-9A-Z]{5}$/, "종목코드는 6자리입니다 (예: 435570, 0053F0).")
+    .optional(),
   name: z.string().trim().min(1).max(100).optional(),
   clear: z.boolean().default(false),
 });

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { isStockCode } from "@/lib/utils";
 import { fetchCompanyDisclosures, fetchGoogleNews, type FeedItem } from "@/lib/companyFeed";
 
 export const dynamic = "force-dynamic";
@@ -125,7 +126,7 @@ export async function GET(req: NextRequest) {
         companyName: name ? decodeURIComponent(name.trim()) : t?.trim() ?? "",
       };
     })
-    .filter((e) => /^\d{6}$/.test(e.ticker))
+    .filter((e) => isStockCode(e.ticker))
     .slice(0, 20);
 
   if (entries.length === 0) {
