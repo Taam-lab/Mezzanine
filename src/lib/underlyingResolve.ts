@@ -254,7 +254,11 @@ export async function resolveHoldings(
 
   // ── ISIN 경로 ──
   const byIsin = new Map<string, HoldingHit>();
-  const isins = [...new Set(items.map((i) => i.isin).filter((v): v is string => !!v))];
+  // 기초자산 이름이 없는 줄(예금·REPO·미지급보수)은 종목이 아니므로 묻지 않는다.
+  // 그 코드들(KR9999000008 등)로 조회해 봐야 헛돈다.
+  const isins = [
+    ...new Set(items.filter((i) => i.name).map((i) => i.isin).filter((v): v is string => !!v)),
+  ];
   for (const isin of isins) {
     const key = isinKey(isin);
     const c = cache.get(key);

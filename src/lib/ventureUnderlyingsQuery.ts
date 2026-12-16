@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { isStockCode } from "@/lib/utils";
 
 /**
  * 코벤펀드 명세부가 담고 있는 기초자산 종목 목록.
@@ -36,7 +37,7 @@ export async function getVentureUnderlyings(limit = 20): Promise<VfUnderlying[]>
   const byTicker = new Map<string, VfUnderlying>();
   for (const r of rows) {
     const ticker = r.underlyingTicker as string;
-    if (!/^\d{6}$/.test(ticker)) continue;
+    if (!isStockCode(ticker)) continue;
     const cur = byTicker.get(ticker) ?? {
       ticker,
       name: r.underlyingName ?? ticker,

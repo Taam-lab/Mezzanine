@@ -1,4 +1,5 @@
 import { inflateRawSync } from "node:zlib";
+import { isStockCode } from "@/lib/utils";
 
 /**
  * DART 기업고유번호(corp_code) 목록.
@@ -62,7 +63,7 @@ export function parseCorpCodeXml(xml: string): Map<string, { corpCode: string; n
   while ((m = LIST_RE.exec(xml)) !== null) {
     const block = m[1];
     const stock = tag(block, "stock_code");
-    if (!/^\d{6}$/.test(stock)) continue;
+    if (!isStockCode(stock)) continue;
     const corpCode = tag(block, "corp_code");
     if (!/^\d{8}$/.test(corpCode)) continue;
     // 같은 종목코드가 두 번 나오면 먼저 나온 것을 쓴다.

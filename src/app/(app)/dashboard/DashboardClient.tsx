@@ -27,6 +27,7 @@ import {
   formatTodayKST,
   SEVERITY_LABEL,
   startOfTodayKST,
+  isStockCode,
 } from "@/lib/utils";
 import { notifyAlertsChanged } from "@/lib/alertEvents";
 import type { VfUnderlying } from "@/lib/ventureUnderlyingsQuery";
@@ -218,7 +219,7 @@ function dedupeAlerts(list: UiAlert[]): UiAlert[] {
 function feedTickerEntries(positions: PositionSlim[]): { tickers: string[]; entries: string } {
   const tickerNameMap = new Map<string, string>();
   for (const p of positions) {
-    if (!p.isActive || !/^\d{6}$/.test(p.underlyingTicker)) continue;
+    if (!p.isActive || !isStockCode(p.underlyingTicker)) continue;
     if (!tickerNameMap.has(p.underlyingTicker)) {
       tickerNameMap.set(p.underlyingTicker, p.underlyingCompanyName);
     }

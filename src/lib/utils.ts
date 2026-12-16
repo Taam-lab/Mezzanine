@@ -163,3 +163,17 @@ export const EXIT_METHODS = [
   "만기상환",
   "기타",
 ] as const;
+
+/**
+ * 국내 종목코드인지.
+ *
+ * 숫자 6자리만 쓰던 시절이 지났다. 거래소가 번호를 다 써서 영문이 섞인 6자리
+ * 코드를 쓰기 시작했다 — 티앤이코리아 0053F0, 엘리스 0158S0, 신영스팩12호 0231Y0.
+ * 숫자만 받으면 이런 종목이 뉴스·공시·목록에서 통째로 빠진다.
+ *
+ * 시세 쪽에는 쓰지 않는다. 네이버 시세 보조 엔드포인트가 아직 신형 코드를
+ * 모른다("Not Exist Master [0053F0]").
+ */
+export function isStockCode(v: string | null | undefined): boolean {
+  return !!v && /^[0-9][0-9A-Z]{5}$/.test(v);
+}

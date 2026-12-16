@@ -1,3 +1,4 @@
+import { isStockCode } from "@/lib/utils";
 import { fetchDartDisclosuresByCorpCode } from "@/lib/dartDisclosures";
 
 /**
@@ -268,7 +269,7 @@ export async function fetchNaverDisclosures(
   companyName: string,
   { days = 30, limit = 12 }: { days?: number; limit?: number } = {},
 ): Promise<FeedItem[]> {
-  if (!/^\d{6}$/.test(ticker)) return [];
+  if (!isStockCode(ticker)) return [];
   let list: Array<{ disclosureId?: number; title?: string; datetime?: string }>;
   try {
     const res = await fetch(
