@@ -61,30 +61,46 @@ export function parseCorpCodeXml(xml: string): Map<string, { corpCode: string; n
   return map;
 }
 
+export interface CorpCodeIndexResult {
+  map: Map<string, { corpCode: string; name: string }> | null;
+  /** 실패했을 때 어느 단계에서 왜 막혔는지. 조용히 0건으로 끝나면 원인을 알 수 없다. */
+  reason: string;
+}
+
 /**
- * 종목코드 → corp_code 전체 맵. 실패하면 null (호출측이 그냥 건너뛴다).
- * 받은 결과는 람다 수명 동안 재사용한다.
+ * 종목코드 → corp_code 전체 맵. 받은 결과는 람다 수명 동안 재사용한다.
+ * 실패하면 map 은 null 이고 reason 에 이유가 담긴다 (API 키는 담지 않는다).
  */
-export async function fetchCorpCodeIndex(
-  apiKey: string,
-): Promise<Map<string, { corpCode: string; name: string }> | null> {
-  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.map;
+export async function fetchCorpCodeIndex(apiKey: string): Promise<CorpCodeIndexResult> {
+  if (cache && Date.now() - cache.at < CACHE_TTL_MS) {
+    return { map: cache.map, reason: `캐시 ${cache.map.size}건` };
+  }
   try {
     const res = await fetch(`${CORP_CODE_URL}?crtfc_key=${apiKey}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { map: null, reason: `HTTP ${res.status}` };
     const buf = Buffer.from(await res.arrayBuffer());
-    // 키가 틀리면 ZIP 이 아니라 XML 로 된 에러가 온다.
-    if (buf.length < 100 || buf.readUInt32LE(0) !== 0x04034b50) return null;
+    // 키가 틀리거나 한도를 넘으면 ZIP 이 아니라 XML 로 된 에러가 온다.
+    if (buf.length < 100 || buf.readUInt32LE(0) !== 0x04034b50) {
+      const head = buf.toString("utf-8", 0, Math.min(buf.length, 300)).replace(/\s+/g, " ");
+      const status = head.match(/<status>(\d+)<\/status>/)?.[1];
+      const message = head.match(/<message>([^<]*)<\/message>/)?.[1];
+      return {
+        map: null,
+        reason: status
+          ? `DART 응답 status ${status}${message ? ` (${message})` : ""}`
+          : `ZIP 이 아님 (${buf.length}바이트)`,
+      };
+    }
     const xmlBuf = unzipFirstFile(buf);
-    if (!xmlBuf) return null;
+    if (!xmlBuf) return { map: null, reason: "압축 해제 실패" };
     const map = parseCorpCodeXml(xmlBuf.toString("utf-8"));
-    if (map.size === 0) return null;
+    if (map.size === 0) return { map: null, reason: "XML 에서 상장 종목을 못 찾음" };
     cache = { at: Date.now(), map };
-    return map;
-  } catch {
-    return null;
+    return { map, reason: `${map.size}건 확보` };
+  } catch (e) {
+    return { map: null, reason: `조회 실패: ${e instanceof Error ? e.message : String(e)}` };
   }
 }
