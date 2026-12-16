@@ -42,21 +42,31 @@ export function unzipFirstFile(buf: Buffer): Buffer | null {
   }
 }
 
-const ENTRY_RE =
-  /<corp_code>([^<]*)<\/corp_code>\s*<corp_name>([^<]*)<\/corp_name>(?:\s*<corp_eng_name>[^<]*<\/corp_eng_name>)?\s*<stock_code>([^<]*)<\/stock_code>/g;
+/**
+ * <list> 한 덩어리씩 떼어 그 안에서 태그별로 값을 읽는다.
+ *
+ * 처음엔 corp_code → corp_name → stock_code 가 이 순서로 붙어 있다고 보고 정규식
+ * 하나로 긁었는데, 실제 파일에서는 3,946건을 읽고도 찾는 종목이 하나도 안 맞았다.
+ * 필드 사이에 다른 태그가 끼거나 순서가 다른 항목이 섞여 있다는 뜻이다.
+ * 덩어리로 자른 뒤 태그 이름으로 찾으면 순서·추가 필드에 영향을 받지 않는다.
+ */
+const LIST_RE = /<list>([\s\S]*?)<\/list>/g;
+const tag = (block: string, name: string): string =>
+  block.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1]?.trim() ?? "";
 
 /** corpCode.xml 본문 → 종목코드별 corp_code. 상장 종목(종목코드 6자리)만 담는다. */
 export function parseCorpCodeXml(xml: string): Map<string, { corpCode: string; name: string }> {
   const map = new Map<string, { corpCode: string; name: string }>();
-  ENTRY_RE.lastIndex = 0;
+  LIST_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = ENTRY_RE.exec(xml)) !== null) {
-    const stock = m[3].trim();
+  while ((m = LIST_RE.exec(xml)) !== null) {
+    const block = m[1];
+    const stock = tag(block, "stock_code");
     if (!/^\d{6}$/.test(stock)) continue;
-    const corpCode = m[1].trim();
+    const corpCode = tag(block, "corp_code");
     if (!/^\d{8}$/.test(corpCode)) continue;
     // 같은 종목코드가 두 번 나오면 먼저 나온 것을 쓴다.
-    if (!map.has(stock)) map.set(stock, { corpCode, name: m[2].trim() });
+    if (!map.has(stock)) map.set(stock, { corpCode, name: tag(block, "corp_name") });
   }
   return map;
 }

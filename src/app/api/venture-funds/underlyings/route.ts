@@ -57,9 +57,17 @@ async function fillCorpCodes(): Promise<{ filled: number; reason: string }> {
     });
     filled += 1;
   }
+  // 하나도 못 맞추면 양쪽 표본을 같이 보여 준다 — 어느 쪽 형식이 다른지 바로 보인다.
+  const sample =
+    filled === 0 && need.length > 0
+      ? ` · 찾던 코드 ${need
+          .slice(0, 3)
+          .map((r) => r.ticker)
+          .join(",")} / 목록 표본 ${[...map.keys()].slice(0, 3).join(",")}`
+      : "";
   return {
     filled,
-    reason: `${reason} · 대상 ${need.length}건 중 ${filled}건 반영${missed ? `, ${missed}건 목록에 없음` : ""}`,
+    reason: `${reason} · 대상 ${need.length}건 중 ${filled}건 반영${missed ? `, ${missed}건 목록에 없음` : ""}${sample}`,
   };
 }
 
