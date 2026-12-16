@@ -303,6 +303,10 @@ model VentureFund {
   baseDate       DateTime @map("base_date") @db.Date // 명세부 기준일
   nav            BigInt? // 순자산
   navPerUnit     Float?   @map("nav_per_unit") // 기준가
+  /// 출자원금 — 명세부의 설정액·원본액. 적혀 있는 명세부만 채워진다.
+  setupAmount    BigInt?  @map("setup_amount")
+  /// 출자좌수 — 명세부의 좌수·잔존좌수. 없으면 순자산÷기준가로 역산해 보여 준다.
+  units          Float?
   sourceFormat   String   @map("source_format") // TWO_LINE | FLAT
   sourceFileName String?  @map("source_file_name")
   createdAt      DateTime @default(now()) @map("created_at")

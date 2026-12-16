@@ -59,6 +59,10 @@ export interface ParsedStatement {
   manager: string | null;
   nav: number | null;
   navPerUnit: number | null;
+  /** 출자원금 — 명세부의 설정액·원본액. 없으면 null. */
+  setupAmount: number | null;
+  /** 출자좌수 — 명세부의 좌수·잔존좌수. 없으면 null. */
+  units: number | null;
   holdings: ParsedHolding[];
 }
 
@@ -208,6 +212,15 @@ function classify(
   return { assetClass: "OTHER", mezzType: null };
 }
 
+/**
+ * 출자원금 라벨. 운용사마다 설정액(아이트러스트)·원본액(하나펀드서비스)·출자금으로
+ * 달리 적는다. "설정액계" 처럼 뒤에 글자가 붙는 경우까지 받는다.
+ */
+const SETUP_LABEL = /^(원본액|설정액|설정원본|출자금|출자원금)[계액]?:?$/;
+
+/** 출자좌수 라벨. */
+const UNITS_LABEL = /^(좌수|총좌수|잔존좌수|발행좌수|수익증권좌수)[계]?:?$/;
+
 /** 미지급보수 등 부채성 기타 항목. 명세부에는 양수로 적혀 있다. */
 function isLiability(name: string): boolean {
   return /^(미지급|선수|예수)/.test(name.replace(/\s+/g, ""));
@@ -329,7 +342,10 @@ function parseTwoLine(s: SheetInput): ParsedStatement[] | null {
   }
 
   const funds = new Map<string, { fundName: string | null; holdings: ParsedHolding[] }>();
-  const navs = new Map<string, { nav: number | null; navPerUnit: number | null }>();
+  const navs = new Map<
+    string,
+    { nav: number | null; navPerUnit: number | null; setupAmount: number | null; units: number | null }
+  >();
   let lastNavFund: string | null = null;
 
   for (let r = h2 + 1; r < data.length; r++) {
@@ -341,7 +357,12 @@ function parseTwoLine(s: SheetInput): ParsedStatement[] | null {
     const navCol = row.findIndex((v) => /^NAV:?$/i.test(norm(v)));
     if (navCol >= 0) {
       const code = row.slice(0, navCol).map(str).find(Boolean) ?? "";
-      navs.set(code, { nav: numberRightOf(row, navCol), navPerUnit: null });
+      navs.set(code, {
+        nav: numberRightOf(row, navCol),
+        navPerUnit: null,
+        setupAmount: null,
+        units: null,
+      });
       lastNavFund = code;
       continue;
     }
@@ -349,6 +370,19 @@ function parseTwoLine(s: SheetInput): ParsedStatement[] | null {
     if (bpCol >= 0) {
       const entry = lastNavFund ? navs.get(lastNavFund) : undefined;
       if (entry) entry.navPerUnit = numberRightOf(row, bpCol);
+      continue;
+    }
+    // 출자원금·출자좌수. 운용사마다 설정액/원본액/좌수/잔존좌수로 달리 적는다.
+    const setupCol = row.findIndex((v) => SETUP_LABEL.test(norm(v)));
+    if (setupCol >= 0) {
+      const entry = lastNavFund ? navs.get(lastNavFund) : undefined;
+      if (entry && entry.setupAmount === null) entry.setupAmount = numberRightOf(row, setupCol);
+      continue;
+    }
+    const unitsCol = row.findIndex((v) => UNITS_LABEL.test(norm(v)));
+    if (unitsCol >= 0) {
+      const entry = lastNavFund ? navs.get(lastNavFund) : undefined;
+      if (entry && entry.units === null) entry.units = numberRightOf(row, unitsCol);
       continue;
     }
 
@@ -401,6 +435,8 @@ function parseTwoLine(s: SheetInput): ParsedStatement[] | null {
     manager,
     nav: navs.get(fundCode)?.nav ?? null,
     navPerUnit: navs.get(fundCode)?.navPerUnit ?? null,
+    setupAmount: navs.get(fundCode)?.setupAmount ?? null,
+    units: navs.get(fundCode)?.units ?? null,
     holdings: f.holdings,
   }));
 }
@@ -472,6 +508,8 @@ function parseFlat(s: SheetInput, fileName: string): ParsedStatement | null {
     category: findCol(H, "자산분류", "자산분류체계(L5)", "유가증권종류", "구분"),
     nav: findCol(H, "순자산", "순자산총액"),
     navPerUnit: findCol(H, "기준가격", "기준가"),
+    setupAmount: findCol(H, "원본액", "설정액", "설정원본", "출자금", "출자원금"),
+    units: findCol(H, "좌수", "총좌수", "잔존좌수", "발행좌수", "수익증권좌수"),
     fundName: findCol(H, "펀드명"),
     fundCode: findCol(H, "펀드코드"),
     position: findCol(H, "포지션"),
@@ -482,6 +520,8 @@ function parseFlat(s: SheetInput, fileName: string): ParsedStatement | null {
   let navPerUnit: number | null = null;
   let fundName: string | null = null;
   let fundCode: string | null = null;
+  let setupAmount: number | null = null;
+  let units: number | null = null;
   const holdings: ParsedHolding[] = [];
 
   for (let r = h + 1; r < data.length; r++) {
@@ -497,6 +537,14 @@ function parseFlat(s: SheetInput, fileName: string): ParsedStatement | null {
     if (navPerUnit === null) {
       const n = num(cell(row, c.navPerUnit));
       if (n) navPerUnit = n;
+    }
+    if (setupAmount === null) {
+      const n = amount(cell(row, c.setupAmount));
+      if (n) setupAmount = n;
+    }
+    if (units === null) {
+      const n = num(cell(row, c.units));
+      if (n) units = n;
     }
     if (!fundName) fundName = str(cell(row, c.fundName)) || null;
     if (!fundCode) fundCode = str(cell(row, c.fundCode)) || null;
@@ -536,6 +584,8 @@ function parseFlat(s: SheetInput, fileName: string): ParsedStatement | null {
     nav,
     navPerUnit,
     holdings,
+    setupAmount,
+    units,
   };
 }
 
