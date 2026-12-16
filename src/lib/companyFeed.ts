@@ -239,89 +239,80 @@ export async function fetchCompanyDisclosures(
     return items;
   }
 
-  // corp_code 를 아직 모르는 종목만 웹사이트 검색으로 떨어진다.
+  // corp_code 를 아직 모르는 종목은 네이버 공시로 간다.
   //
-  // dart.fss.or.kr(웹사이트)은 데이터센터에서 부르면 막히는 듯하다 — 보유 종목
-  // (corp_code 있음)은 공시가 나오는데 코벤펀드 기초자산(corp_code 없음)만
-  // 비어 있었다. 그래서 이건 보조 수단일 뿐이고, 제대로 된 해법은
-  // 기초자산 찾기에서 corp_code 를 미리 채워 두는 것이다 (dartCorpCode.ts).
-  const items = await fetchDartDisclosuresByStockCode(ticker, companyName, { days, limit });
+  // 거쳐 온 길이 둘 있었는데 서버에서는 둘 다 안 됐다.
+  //   - finance.naver.com 의 공시 목록: 410 Gone (없어진 페이지)
+  //   - dart.fss.or.kr 웹사이트 검색: 데이터센터에서 막힌다
+  // 네이버 종목 API 는 시세에 이미 쓰고 있어 운영에서 되는 게 확인된 길이다.
+  // 다만 DART 접수번호가 없어 개별 공시로 바로 링크할 수는 없다 — corp_code 를
+  // 확보하면(dartCorpCode.ts) 위의 공식 API 로 올라가 정확한 링크가 붙는다.
+  const items = await fetchNaverDisclosures(ticker, companyName, { days, limit });
   setCached(disclosureCache, cacheKey, items);
   return items;
 }
 
 /**
- * DART 공시통합검색을 종목코드로 조회한다.
+ * 네이버 종목 공시 목록.
  *
- * 공개 화면이 쓰는 그대로라 인증이 필요 없고, 회사명 대신 6자리 종목코드를 넣어도
- * 그 회사 공시가 나온다. 상호가 바뀐 회사(에스지이 → SG)도 코드로 찾으므로 안전하다.
+ * 인증이 필요 없고, 종목코드만 있으면 된다. 네이버 종목 API 는 시세 조회에 이미
+ * 쓰고 있어 운영 서버에서 되는 것이 확인된 길이다.
+ *
+ * 한계: 응답에 DART 접수번호가 없어 개별 공시로 바로 링크하지 못한다.
+ * 링크는 그 종목의 네이버 종목 화면으로 보낸다.
+ * KRX 안내(투자주의·공매도 과열 등)도 같이 들어온다 — DART 에는 없지만
+ * 보유 종목을 보는 입장에서는 오히려 봐야 할 소식이라 그대로 둔다.
  */
-export async function fetchDartDisclosuresByStockCode(
+export async function fetchNaverDisclosures(
   ticker: string,
   companyName: string,
   { days = 30, limit = 12 }: { days?: number; limit?: number } = {},
 ): Promise<FeedItem[]> {
   if (!/^\d{6}$/.test(ticker)) return [];
-  const body = new URLSearchParams({
-    currentPage: "1",
-    maxResults: String(Math.min(Math.max(limit, 10), 100)),
-    textCrpNm: ticker,
-    startDate: kstYmdCompact(days),
-    endDate: kstYmdCompact(0),
-  });
-
-  let html: string;
+  let list: Array<{ disclosureId?: number; title?: string; datetime?: string }>;
   try {
-    const res = await fetch("https://dart.fss.or.kr/dsab007/detailSearch.ax", {
-      method: "POST",
-      headers: {
-        ...FEED_HEADERS,
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        Referer: "https://dart.fss.or.kr/dsab007/main.do",
-        "X-Requested-With": "XMLHttpRequest",
+    const res = await fetch(
+      `https://m.stock.naver.com/api/stock/${ticker}/disclosure?pageSize=30`,
+      {
+        // 이 API 는 Accept 가 text/html 이면 406 을 준다. JSON 으로 명시한다.
+        headers: {
+          "User-Agent": FEED_HEADERS["User-Agent"],
+          Accept: "application/json",
+          Referer: "https://m.stock.naver.com/",
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
       },
-      body,
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
-    });
+    );
     if (!res.ok) return [];
-    html = await res.text();
+    const body = await res.json();
+    if (!Array.isArray(body)) return [];
+    list = body;
   } catch {
     return [];
   }
 
+  const cutoff = new Date(Date.now() + 9 * 3600_000 - days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
   const items: FeedItem[] = [];
-  for (const m of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
+  for (const d of list) {
     if (items.length >= limit) break;
-    const row = m[1];
-    const rcp = row.match(/rcpNo=(\d{14})/);
-    if (!rcp) continue;
-    // 보고서명: rcpNo 앵커 안의 글자 ("[기재정정]" 같은 머리표 포함)
-    const anchor = row.match(/<a[^>]*rcpNo=\d{14}[^>]*>([\s\S]*?)<\/a>/);
-    const title = decodeHtmlEntities((anchor?.[1] ?? "").replace(/<[^>]+>/g, " "))
-      .replace(/\s+/g, " ")
-      .trim();
+    const iso = (d.datetime ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso < cutoff) continue;
+    // 제목은 손대지 않는다. "(주)에르코스 농업회사법인 ..." 처럼 등기 상호가
+    // 우리가 아는 종목명보다 긴 경우가 있어, 앞의 회사명을 떼면 "농업회사법인 ..."
+    // 같은 엉뚱한 제목이 된다. 회사명이 앞에 한 번 더 나오는 편이 낫다.
+    const title = (d.title ?? "").trim();
     if (!title) continue;
-    const date = (row.match(/<td[^>]*>\s*(\d{4}\.\d{2}\.\d{2})\s*<\/td>/)?.[1] ?? "").trim();
-    // 공시대상회사 — 상호가 바뀌었으면 명세부 표기보다 이쪽이 맞다.
-    const corpName = decodeHtmlEntities(
-      row.match(/title="([^"]+) 기업개황/)?.[1] ?? "",
-    ).trim();
     items.push({
       title,
-      url: `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rcp[1]}`,
-      date,
-      isoDate: toIsoLoose(date),
+      url: `https://m.stock.naver.com/domestic/stock/${ticker}/total`,
+      date: iso.replace(/-/g, "."),
+      isoDate: iso,
       ticker,
-      companyName: corpName || companyName,
-      rcpNo: rcp[1],
+      companyName,
     });
   }
   return items;
-}
-
-/** 오늘(KST)에서 daysAgo 일 전 날짜를 YYYYMMDD 로. */
-function kstYmdCompact(daysAgo: number): string {
-  const d = new Date(Date.now() + 9 * 3600_000 - daysAgo * 86_400_000);
-  return d.toISOString().slice(0, 10).replace(/-/g, "");
 }

@@ -30,22 +30,26 @@ const bodySchema = z.object({
  * corpCode.xml 한 번이면 전부 들어 있다. 키가 없거나 받기 실패하면 0 을 돌려주고
  * 그냥 넘어간다 — 공시만 비는 것이지 다른 기능은 멀쩡하다.
  */
-async function fillCorpCodes(): Promise<number> {
+async function fillCorpCodes(): Promise<{ filled: number; reason: string }> {
   const apiKey = process.env.DART_API_KEY;
-  if (!apiKey) return 0;
+  if (!apiKey) return { filled: 0, reason: "DART_API_KEY 없음" };
   const need = await prisma.underlyingLookup.findMany({
     where: { ticker: { not: null }, corpCode: null },
     select: { key: true, ticker: true },
   });
-  if (need.length === 0) return 0;
+  if (need.length === 0) return { filled: 0, reason: "채울 대상 없음 (이미 다 있음)" };
 
-  const index = await fetchCorpCodeIndex(apiKey);
-  if (!index) return 0;
+  const { map, reason } = await fetchCorpCodeIndex(apiKey);
+  if (!map) return { filled: 0, reason };
 
   let filled = 0;
+  let missed = 0;
   for (const row of need) {
-    const hit = index.get(row.ticker as string);
-    if (!hit) continue;
+    const hit = map.get(row.ticker as string);
+    if (!hit) {
+      missed += 1;
+      continue;
+    }
     await prisma.underlyingLookup.update({
       where: { key: row.key },
       data: { corpCode: hit.corpCode },
@@ -53,7 +57,10 @@ async function fillCorpCodes(): Promise<number> {
     });
     filled += 1;
   }
-  return filled;
+  return {
+    filled,
+    reason: `${reason} · 대상 ${need.length}건 중 ${filled}건 반영${missed ? `, ${missed}건 목록에 없음` : ""}`,
+  };
 }
 
 export async function POST(req: NextRequest) {
@@ -146,7 +153,7 @@ export async function POST(req: NextRequest) {
     // ── 3) DART 기업고유번호 ───────────────────────────────────────────────
     // 공시는 공식 API(corp_code 필요)로만 서버에서 안정적으로 가져올 수 있다.
     // 여기서 한 번 채워 두면 대시보드는 저장된 값만 읽으면 된다.
-    const corpCodeFilled = await fillCorpCodes();
+    const corpCode = await fillCorpCodes();
 
     const resolvedCompanies = new Set(
       tickerUpdates.filter((u) => u.ticker).map((u) => u.ticker),
@@ -161,8 +168,10 @@ export async function POST(req: NextRequest) {
       resolvedCompanies,
       /** 발행사 기준으로만 채워 둔 EB 수 — 교환대상 확인이 필요하다 */
       ebUnconfirmed,
-      /** 이번에 DART 기업고유번호를 채운 회사 수 (공시 조회에 필요) */
-      corpCodeFilled,
+      /** 이번에 DART 기업고유번호를 채운 회사 수 */
+      corpCodeFilled: corpCode.filled,
+      /** 0건이면 어디서 막혔는지 */
+      corpCodeReason: corpCode.reason,
       /** 종목코드가 붙은 보유종목 수 */
       withTicker: tickerUpdates.filter((u) => u.ticker !== null).length,
       /** 이번에 네이버에 물어본 횟수 */
