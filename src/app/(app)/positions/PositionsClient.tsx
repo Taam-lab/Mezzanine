@@ -25,6 +25,7 @@ import {
   formatDateTime,
   INVESTMENT_TYPE_LABEL,
   RISK_CHECK_LABELS,
+  isStockCode,
   startOfTodayKST,
 } from "@/lib/utils";
 import type { RiskSummary } from "@/lib/positionsQuery";
@@ -50,8 +51,15 @@ interface Position {
   risk?: RiskSummary | null;
 }
 
-/** 이보다 오래된 체크리스트 결과는 흐리게 — 상세를 열어야 다시 점검된다 */
+/** 이보다 오래된 체크리스트 결과는 흐리게 — 상세를 열거나 "리스크 점검" 으로 다시 점검한다 */
 const RISK_STALE_MS = 7 * 86_400_000;
+
+/**
+ * "리스크 점검" 버튼이 한 번에 돌리는 종목 수. 점검 하나가 DART·네이버를 여러 번 부르고
+ * 1~3초 걸린다. 서버 한 번에 다 돌리면 함수 제한시간(60초)을 넘기므로 브라우저에서
+ * 종목별 API(POST /api/positions/[id]/risk-check)를 몇 개씩 나눠 부른다.
+ */
+const RISK_CONCURRENCY = 3;
 
 /** RISK 셀 표기·툴팁·정렬값. 점검한 적 없으면 null. */
 function riskCell(risk: RiskSummary | null | undefined, now: number) {
@@ -59,7 +67,7 @@ function riskCell(risk: RiskSummary | null | undefined, now: number) {
   const names = (ids: string[]) => ids.map((id) => RISK_CHECK_LABELS[id]?.name ?? id).join(", ");
   const stale = now - new Date(risk.checkedAt).getTime() > RISK_STALE_MS;
   const title = [
-    `마지막 점검 ${formatDateTime(risk.checkedAt)}${stale ? " (7일 넘게 지남 — 상세를 열면 다시 점검합니다)" : ""}`,
+    `마지막 점검 ${formatDateTime(risk.checkedAt)}${stale ? " (7일 넘게 지남 — 상세를 열거나 리스크 점검을 누르면 다시 점검합니다)" : ""}`,
     risk.critical.length ? `위험: ${names(risk.critical)}` : null,
     risk.warning.length ? `주의: ${names(risk.warning)}` : null,
   ]
@@ -214,6 +222,12 @@ export default function PositionsClient({
   const [livePrices, setLivePrices] = useState<Record<string, LiveQuote>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
+  // 리스크 일괄 점검: 진행 상황, 지금 점검 중인 종목, 실패 사유
+  const [riskProgress, setRiskProgress] = useState<{ done: number; total: number } | null>(null);
+  const [riskBusy, setRiskBusy] = useState<Set<string>>(new Set());
+  const [riskErrors, setRiskErrors] = useState<Record<string, string>>({});
+  const riskAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => riskAbort.current?.abort(), []);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -335,6 +349,61 @@ export default function PositionsClient({
     } finally {
       setRefreshing(false);
     }
+  }
+
+  /** 모든 종목의 리스크 체크리스트를 다시 점검한다 (재무는 새 공시가 있을 때만 다시 받는다). */
+  async function refreshAllRisk() {
+    const targets = positions.filter((p) => isStockCode(p.underlyingTicker));
+    if (targets.length === 0) return;
+    const ctrl = new AbortController();
+    riskAbort.current = ctrl;
+    setRiskErrors({});
+    setRiskProgress({ done: 0, total: targets.length });
+    let next = 0;
+    let done = 0;
+    const work = async () => {
+      while (next < targets.length && !ctrl.signal.aborted) {
+        const p = targets[next++];
+        setRiskBusy((s) => new Set(s).add(p.id));
+        try {
+          const res = await fetch(`/api/positions/${p.id}/risk-check`, {
+            method: "POST",
+            cache: "no-store",
+            signal: ctrl.signal,
+          });
+          const body = (await res.json().catch(() => null)) as {
+            results?: Array<{ checkId: string; status: string; checkedAt: string }>;
+            error?: string;
+          } | null;
+          if (!res.ok || !body?.results) throw new Error(body?.error ?? `HTTP ${res.status}`);
+          const ids = (st: string) => body.results!.filter((r) => r.status === st).map((r) => r.checkId).sort();
+          const risk: RiskSummary = {
+            critical: ids("CRITICAL"),
+            warning: ids("WARNING"),
+            checkedAt: body.results[0]?.checkedAt ?? new Date().toISOString(),
+          };
+          setPositions((prev) => prev.map((x) => (x.id === p.id ? { ...x, risk } : x)));
+        } catch (e) {
+          if (ctrl.signal.aborted) return;
+          const msg = e instanceof Error ? e.message : String(e);
+          setRiskErrors((m) => ({ ...m, [p.id]: msg }));
+        } finally {
+          setRiskBusy((s) => {
+            const n = new Set(s);
+            n.delete(p.id);
+            return n;
+          });
+          done++;
+          if (!ctrl.signal.aborted) setRiskProgress({ done, total: targets.length });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(RISK_CONCURRENCY, targets.length) }, work));
+    if (ctrl.signal.aborted) return;
+    setRiskProgress(null);
+    riskAbort.current = null;
+    // 상세·대시보드에 남은 라우터 캐시를 비운다 (목록 숫자는 위에서 이미 바꿨다)
+    router.refresh();
   }
 
   async function deletePosition(id: string, assetName: string) {
@@ -526,6 +595,16 @@ export default function PositionsClient({
               {priceError.includes("조회 실패") ? priceError : "시세 조회 실패"}
             </span>
           )}
+          {!riskProgress && Object.keys(riskErrors).length > 0 && (
+            <span
+              className="text-xs text-red-500 max-w-xs truncate"
+              title={Object.entries(riskErrors)
+                .map(([id, msg]) => `${positions.find((p) => p.id === id)?.assetName ?? id}: ${msg}`)
+                .join("\n")}
+            >
+              리스크 점검 {Object.keys(riskErrors).length}건 실패
+            </span>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -543,6 +622,15 @@ export default function PositionsClient({
             title="실시간 시세 새로고침"
           >
             {refreshing ? "새로고침 중..." : "시세 새로고침"}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={refreshAllRisk}
+            disabled={riskProgress !== null || positions.length === 0}
+            title="모든 종목의 리스크 체크리스트(관리종목 요건)를 다시 점검 — 재무는 새 공시가 있을 때만 다시 받습니다"
+          >
+            {riskProgress ? `리스크 점검 중 ${riskProgress.done}/${riskProgress.total}` : "리스크 점검"}
           </Button>
           <Link href="/positions/new">
             <Button variant="primary" size="sm">
@@ -877,12 +965,28 @@ export default function PositionsClient({
                         {formatDate(pos.maturityDate)}
                       </td>
                       {(() => {
+                        if (riskBusy.has(pos.id))
+                          return (
+                            <td className="px-4 py-3 text-center text-xs text-gray-400 whitespace-nowrap animate-pulse">
+                              점검 중…
+                            </td>
+                          );
+                        const failed = riskErrors[pos.id];
                         const r = riskCell(pos.risk, now);
+                        if (failed && !r)
+                          return (
+                            <td
+                              className="px-4 py-3 text-center text-xs text-red-400 whitespace-nowrap"
+                              title={`점검 실패: ${failed}`}
+                            >
+                              실패
+                            </td>
+                          );
                         if (!r)
                           return (
                             <td
                               className="px-4 py-3 text-center text-xs text-gray-300 whitespace-nowrap"
-                              title="아직 점검하지 않았습니다 — 상세를 열면 점검합니다"
+                              title="아직 점검하지 않았습니다 — 상세를 열거나 리스크 점검을 누르면 점검합니다"
                             >
                               미점검
                             </td>
@@ -892,7 +996,7 @@ export default function PositionsClient({
                             className={`px-4 py-3 text-center text-xs tabular-nums whitespace-nowrap ${
                               r.stale ? "opacity-40" : ""
                             }`}
-                            title={r.title}
+                            title={failed ? `${r.title}\n이번 점검 실패: ${failed}` : r.title}
                           >
                             <span className={r.critical ? "text-red-600 font-semibold" : "text-gray-400"}>
                               위험 {r.critical}
