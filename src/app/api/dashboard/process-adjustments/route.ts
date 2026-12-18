@@ -148,6 +148,15 @@ export async function GET(req: NextRequest) {
           continue;
         }
         const parsed = extractConversionAdjustment(bodyText);
+        // 거래소 양식은 여러 회차를 한 공시에 묶는다 — 보유 중인 회차의 행을 쓴다.
+        const heldRow = parsed.rows.find((r) =>
+          tickerPositions.some((p) => p.seriesNumber === r.seriesNumber),
+        );
+        if (heldRow) {
+          parsed.seriesNumber = heldRow.seriesNumber;
+          parsed.oldPrice = heldRow.oldPrice;
+          parsed.newPrice = heldRow.newPrice;
+        }
         if (parsed.newPrice === null) {
           stat.errors.push(`${rcpNo} newPrice 파싱 실패`);
           continue;
