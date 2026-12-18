@@ -28,6 +28,47 @@ export interface PositionListItem {
   putOptionEndDate: string | null;
   putOptionSchedule: string | null;
   isActive: boolean;
+  /**
+   * 리스크 체크리스트(관리종목 요건) 마지막 점검 결과 요약. 점검한 적 없으면 null.
+   * 점검은 종목 상세를 열 때 돈다 (riskCheck.ts) — 목록은 저장된 결과만 읽는다.
+   * 대시보드처럼 읽지 않은 곳에서는 undefined.
+   */
+  risk?: RiskSummary | null;
+}
+
+export interface RiskSummary {
+  /** 요건 충족(위험) 항목 checkId */
+  critical: string[];
+  /** 근접(주의) 항목 checkId */
+  warning: string[];
+  /** 마지막 점검 시각 (ISO) */
+  checkedAt: string;
+}
+
+interface RiskSummaryRow {
+  positionId: string;
+  critical: string[];
+  warning: string[];
+  checkedAt: Date;
+}
+
+/**
+ * 종목별 체크리스트 요약. 종목당 checkId 별 1행(새로 점검할 때 옛 행을 지운다)이라
+ * 위험·주의 checkId 와 마지막 점검 시각만 SQL 에서 모은다. "_FIN" 은 재무 스냅샷 보관 행.
+ *
+ * 목록 select 에 riskCheckResults 관계를 넣으면 Prisma 가 행마다 JSON 을 만들어
+ * 종목 100개에 +30ms 쯤 들었다. GROUP BY 한 번은 2ms 안팎.
+ */
+export function riskSummaryQuery(active = true) {
+  return prisma.$queryRaw<RiskSummaryRow[]>`
+    SELECT r.position_id AS "positionId",
+           COALESCE(array_agg(DISTINCT r.check_id) FILTER (WHERE r.status = 'CRITICAL'), '{}') AS critical,
+           COALESCE(array_agg(DISTINCT r.check_id) FILTER (WHERE r.status = 'WARNING'), '{}') AS warning,
+           max(r.checked_at) AS "checkedAt"
+      FROM risk_check_results r
+      JOIN positions p ON p.id = r.position_id AND p.is_active = ${active}
+     WHERE r.check_id <> '_FIN'
+     GROUP BY r.position_id`;
 }
 
 const LIST_SELECT = {
@@ -66,9 +107,18 @@ export function positionListQuery(active = true) {
  * 서버에서 문자열로 확정해 넘긴다. (JSON API 응답과 동일한 모양이 되어
  * 클라이언트 쪽 파싱 로직을 그대로 쓸 수 있다.)
  */
-export function toPositionListItems(rows: PositionListRow[]): PositionListItem[] {
+export function toPositionListItems(rows: PositionListRow[], risks?: RiskSummaryRow[]): PositionListItem[] {
+  const riskOf = risks ? new Map(risks.map((r) => [r.positionId, r])) : null;
   return rows.map(({ exits, ...p }) => ({
     ...p,
+    ...(riskOf
+      ? {
+          risk: (() => {
+            const r = riskOf.get(p.id);
+            return r ? { critical: r.critical, warning: r.warning, checkedAt: r.checkedAt.toISOString() } : null;
+          })(),
+        }
+      : {}),
     investmentAmount: p.investmentAmount === null ? null : p.investmentAmount.toString(),
     exitedAmount:
       exits.length === 0
@@ -82,5 +132,7 @@ export function toPositionListItems(rows: PositionListRow[]): PositionListItem[]
 }
 
 export async function getPositionList(active = true): Promise<PositionListItem[]> {
-  return toPositionListItems(await positionListQuery(active));
+  // 배치 트랜잭션 하나로 — pgbouncer 래핑을 한 번만 탄다 (positionDetailQuery.ts 참고)
+  const [rows, risks] = await prisma.$transaction([positionListQuery(active), riskSummaryQuery(active)]);
+  return toPositionListItems(rows, risks);
 }

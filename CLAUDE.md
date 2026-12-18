@@ -56,6 +56,8 @@ Next.js 14 + Prisma(Supabase Postgres) 웹앱은 Vercel, `worker/`(Python)는 Re
 - 재무·감사의견은 `_FIN` 행에 스냅샷으로 두고, 근거 공시(최신 사업·반기·분기보고서,
   잠정실적·손익구조 30% 변동·감사보고서 제출)의 접수번호가 바뀌었을 때만 다시 받는다.
   백그라운드 작업은 없다.
+- 보유종목 목록의 RISK 열(위험 n / 주의 n)은 저장된 결과를 GROUP BY 한 번으로 읽는다
+  (`riskSummaryQuery`). 목록에서 점검을 돌리지 않는다. 7일 넘은 결과는 흐리게 보인다.
 - 거래소 공시는 원본파일(document.xml)이 없고 운영에서 DART 웹사이트가 막혀서, 본문(벌점,
   실적 수치)은 네이버 공시 본문으로 읽는다.
 - 규정이 바뀌면 표(`MARKET_CAP_TABLE`, `revenueThreshold` 등)에 시행일과 함께 줄을 더하고

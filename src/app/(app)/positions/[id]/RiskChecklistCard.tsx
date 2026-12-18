@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { RISK_CHECK_LABELS, cn, formatDateTime } from "@/lib/utils";
@@ -13,6 +14,8 @@ import type { RiskCheckRun } from "@/lib/riskCheck";
  * 화면을 열면 POST /api/positions/[id]/risk-check 로 다시 점검한다 (시세·거래소 공시는 매번,
  * 재무는 새 정기보고서·실적 공시가 나왔을 때만). 그동안은 DB 에 남은 지난 결과를 보여 준다.
  * 새로고침 버튼은 재무까지 다시 받는다 (force=1).
+ * 보유종목 목록의 RISK 열은 이 결과를 읽는다 — 위험·주의가 바뀌었거나 지난 결과가 오래됐으면
+ * router.refresh() 로 라우터 캐시를 비워서 목록으로 돌아갔을 때 새 숫자가 보이게 한다.
  */
 
 interface Row {
@@ -53,6 +56,19 @@ export default function RiskChecklistCard({
   const [running, setRunning] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const router = useRouter();
+
+  /** 목록 RISK 열이 다르게 보일 변화인가 (위험·주의 항목, 또는 7일 넘은 결과의 갱신) */
+  function listChanged(next: RiskCheckRun["results"]): boolean {
+    const key = (rs: Array<{ checkId: string; status: string }>) =>
+      rs
+        .filter((r) => r.status === "CRITICAL" || r.status === "WARNING")
+        .map((r) => `${r.checkId}:${r.status}`)
+        .sort()
+        .join(",");
+    const last = initial.map((r) => r.checkedAt).sort().pop();
+    return !last || Date.now() - new Date(last).getTime() > 7 * 86_400_000 || key(initial) !== key(next);
+  }
 
   async function run(force: boolean) {
     setRunning(true);
@@ -66,6 +82,7 @@ export default function RiskChecklistCard({
       if (!res.ok || !body || body.error) throw new Error(body?.error ?? `HTTP ${res.status}`);
       setRows(Object.fromEntries(body.results.map((r) => [r.checkId, { status: r.status, checkedAt: r.checkedAt, value: r.value }])));
       setMeta({ target: body.target, financialFetchedAt: body.financialFetchedAt, errors: body.errors });
+      if (listChanged(body.results)) router.refresh();
     } catch (e) {
       setFailure(e instanceof Error ? e.message : String(e));
     } finally {
