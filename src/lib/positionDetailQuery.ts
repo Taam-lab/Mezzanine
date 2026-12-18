@@ -13,9 +13,10 @@ import { prisma } from "@/lib/prisma";
  * 상세 화면이 렌더하지 않는 owner 조인과 컬럼(disclosure.parsedData 등)은 읽지 않는다.
  */
 const DETAIL_INCLUDE = {
-  // checkId 별 최신 1건
+  // checkId 별 최신 1건. "_FIN" 은 재무 스냅샷 보관 행이라 화면에 안 보낸다 (riskCheck.ts)
   riskCheckResults: {
-    select: { checkId: true, status: true, checkedAt: true },
+    where: { checkId: { not: "_FIN" } },
+    select: { checkId: true, status: true, checkedAt: true, value: true },
     orderBy: { checkedAt: "desc" },
     distinct: ["checkId"],
   },
@@ -93,7 +94,8 @@ export interface PositionDetail {
     adjustedAt: string;
     isAutomatic: boolean;
   }>;
-  riskCheckResults: Array<{ checkId: string; status: string; checkedAt: string }>;
+  /** value = 수치·기준·근거 JSON (RiskCheckValue) */
+  riskCheckResults: Array<{ checkId: string; status: string; checkedAt: string; value: string | null }>;
   /** 부분 Exit 기록, 오래된 순. 금액은 원 단위 문자열 (BigInt). */
   exits: Array<{
     id: string;

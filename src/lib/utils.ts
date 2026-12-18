@@ -125,18 +125,22 @@ export const INVESTMENT_TYPE_LABEL: Record<string, string> = {
   INDIRECT: "간접투자",
 };
 
+/** 리스크 체크리스트 = 관리종목 지정 요건 (판정은 src/lib/delistingRules.ts) */
 export const RISK_CHECK_LABELS: Record<string, { name: string; category: string }> = {
-  R1: { name: "자본잠식", category: "재무" },
+  R1: { name: "자본잠식·자기자본", category: "재무" },
   R2: { name: "매출액 미달", category: "재무" },
-  R3: { name: "법인세차감전계속사업손실", category: "재무" },
-  R4: { name: "장기영업손실", category: "재무" },
-  R5: { name: "감사의견 비적정", category: "재무" },
+  R3: { name: "법인세비용차감전계속사업손실", category: "재무" },
+  R4: { name: "영업손실 지속 (참고)", category: "재무" },
+  R5: { name: "감사의견", category: "재무" },
   M1: { name: "시가총액 미달", category: "시장" },
-  M2: { name: "주가 미달", category: "시장" },
-  M3: { name: "거래량 부진", category: "시장" },
-  G1: { name: "불성실공시법인 지정", category: "거버넌스" },
-  G2: { name: "횡령·배임 발생", category: "거버넌스" },
-  G3: { name: "회생절차/파산신청", category: "거버넌스" },
+  M2: { name: "주가 1,000원 미달", category: "시장" },
+  M3: { name: "거래량 미달", category: "시장" },
+  G1: { name: "불성실공시 벌점", category: "거버넌스" },
+  G2: { name: "횡령·배임", category: "거버넌스" },
+  G3: { name: "회생절차·파산", category: "거버넌스" },
+  G4: { name: "관리종목 지정·우려", category: "거버넌스" },
+  G5: { name: "매매정지·실질심사", category: "거버넌스" },
+  G6: { name: "정기보고서 제출", category: "거버넌스" },
 };
 
 /**

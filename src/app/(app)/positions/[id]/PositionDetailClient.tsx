@@ -26,12 +26,12 @@ import {
   MEZZANINE_TYPE_LABEL,
   INVESTMENT_TYPE_LABEL,
   SEVERITY_LABEL,
-  RISK_CHECK_LABELS,
   startOfTodayKST,
 } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import type { PositionDetail } from "@/lib/positionDetailQuery";
 import ExitHistoryCard from "./ExitHistoryCard";
+import RiskChecklistCard from "./RiskChecklistCard";
 
 
 // recharts 는 ~110KB. 차트는 스크롤 아래에 있어 첫 페인트에 필요 없으므로
@@ -352,17 +352,6 @@ export default function PositionDetailClient({ position }: { position: PositionD
       date: formatMonthDay(s.snapshotAt),
       price: s.price,
     }));
-
-  const riskMap: Record<string, string> = {};
-  position.riskCheckResults.forEach((r) => {
-    riskMap[r.checkId] = r.status;
-  });
-
-  const riskStatusIcon = (status: string) => {
-    if (status === "CRITICAL") return "🔴";
-    if (status === "WARNING") return "🟡";
-    return "🟢";
-  };
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -837,48 +826,8 @@ export default function PositionDetailClient({ position }: { position: PositionD
 
         {/* 오른쪽 1칸 */}
         <div className="space-y-6">
-          {/* 리스크 체크리스트 */}
-          <Card>
-            <CardHeader>
-              <CardTitle>리스크 체크리스트</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {["재무", "시장", "거버넌스"].map((category) => (
-                <div key={category} className="mb-4 last:mb-0">
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
-                    {category}
-                  </p>
-                  {Object.entries(RISK_CHECK_LABELS)
-                    .filter(([, v]) => v.category === category)
-                    .map(([id, { name }]) => {
-                      const status = riskMap[id] || "NORMAL";
-                      return (
-                        <div key={id} className="flex items-center gap-2 py-1.5 text-sm">
-                          <span className="text-base leading-none">{riskStatusIcon(status)}</span>
-                          <span
-                            className={
-                              status === "CRITICAL"
-                                ? "text-red-700 font-medium"
-                                : status === "WARNING"
-                                ? "text-yellow-700"
-                                : "text-gray-700"
-                            }
-                          >
-                            {name}
-                          </span>
-                        </div>
-                      );
-                    })}
-                </div>
-              ))}
-              <p className="text-xs text-gray-400 mt-3">
-                마지막 업데이트:{" "}
-                {position.riskCheckResults[0]
-                  ? formatDateTime(position.riskCheckResults[0].checkedAt)
-                  : "아직 미체크"}
-              </p>
-            </CardContent>
-          </Card>
+          {/* 리스크 체크리스트 (관리종목 요건) */}
+          <RiskChecklistCard positionId={position.id} initial={position.riskCheckResults} />
 
           {/* 기타 정보 */}
           {position.note && (
