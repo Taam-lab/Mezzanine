@@ -44,3 +44,19 @@ Next.js 14 + Prisma(Supabase Postgres) 웹앱은 Vercel, `worker/`(Python)는 Re
 `src/lib/putScheduleTables.ts` 가 본문 텍스트에서 표 단위로 읽는다. 표 머리글로 풋/콜 표를
 가르고, 청구기간 두 칸은 날짜로 고른다. 고친 뒤에는 `npm test` 를 돌리고, 새로 틀린 양식은
 그 공시의 표 앞뒤를 잘라 `putScheduleTables.test.mts` 에 추가한다.
+
+## 리스크 체크리스트 (관리종목 요건)
+
+종목 상세의 체크리스트는 기초자산 회사(EB 는 교환대상 회사)가 관리종목 지정 요건에 해당하는지
+본다. 기준표와 판정은 `src/lib/delistingRules.ts`(순수 함수, 시점별 기준은 날짜로 고르는 표),
+데이터 수집은 `src/lib/riskData.ts`, 실행·저장은 `src/lib/riskCheck.ts`
+(`POST /api/positions/[id]/risk-check`)다. 판정은 CRITICAL = 요건 충족, WARNING = 근접.
+
+- 상세를 열 때마다 돈다. 시세(네이버)와 거래소 공시 목록(OpenDART list.json)은 매번 받는다.
+- 재무·감사의견은 `_FIN` 행에 스냅샷으로 두고, 근거 공시(최신 사업·반기·분기보고서,
+  잠정실적·손익구조 30% 변동·감사보고서 제출)의 접수번호가 바뀌었을 때만 다시 받는다.
+  백그라운드 작업은 없다.
+- 거래소 공시는 원본파일(document.xml)이 없고 운영에서 DART 웹사이트가 막혀서, 본문(벌점,
+  실적 수치)은 네이버 공시 본문으로 읽는다.
+- 규정이 바뀌면 표(`MARKET_CAP_TABLE`, `revenueThreshold` 등)에 시행일과 함께 줄을 더하고
+  `npm test` 를 돌린다.
