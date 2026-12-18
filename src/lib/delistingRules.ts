@@ -986,15 +986,33 @@ export function evalDesignation(g: GovernanceData, ctx: EvalContext): RiskCheckO
   };
 }
 
-export function evalReview(g: GovernanceData, ctx: EvalContext): RiskCheckOutcome {
+/**
+ * 매매거래정지 사유 구분. 제목은 "주권매매거래정지 (사유)".
+ *  - 기술적 정지: 무상·유상증자, 병합·분할, 감자, 합병 등 주식 사무 절차 — 위험 신호가 아니다
+ *  - 그 밖(실질심사, 불성실공시, 감사의견, 회생, 풍문·조회공시, 사유 없음 등)은 위험 쪽으로 본다
+ */
+const TECHNICAL_HALT =
+  /무상증자|유상증자|주식배당|병합|분할|액면|감자|자본감소|전자등록|합병|주식교환|주식이전|상호변경|이전상장|권리락|배당락|기준가|영업양수도|단일판매|중요내용공시|공정공시|주권제출|신주상장|추가상장|명의개서/;
+
+export function isTechnicalHalt(title: string): boolean {
+  return TECHNICAL_HALT.test(norm(title));
+}
+
+/** 정지 공시 뒤에 거래가 있었나 — 해제 공시를 따로 내지 않는 정지도 많다 */
+function tradedAfter(m: MarketData | null | undefined, date: string): boolean | null {
+  if (!m || m.bars.length === 0) return null;
+  return m.bars.some((b) => b.date > date && b.volume > 0);
+}
+
+export function evalReview(g: GovernanceData, ctx: EvalContext, m?: MarketData | null): RiskCheckOutcome {
   const id = "G5";
   if (!g.krx) return unknown(id, "거래소 공시 목록을 받지 못했습니다");
   const rel = newestFirst(g.krx.filter((f) => within(f, ctx.today, 365) && !PREFERRED.test(norm(f.title))));
   const reviewRe = /실질심사|상장폐지|기업심사위원회|코스닥시장위원회|개선기간|상장적격성/;
   const resolvedRe = /대상제외|상장유지|미해당|해당없음|제외결정|미진행|가처분인용/;
   const reviews = rel.filter((f) => reviewRe.test(norm(f.title)));
-  const technical = /병합|분할|액면|전자등록|합병|주식교환|상호변경|이전상장|권리락|기준가|영업양수도|단일판매|중요내용공시/;
-  const halts = rel.filter((f) => /매매거래정지/.test(norm(f.title)));
+  // 기술적 정지(무상증자·병합 등)는 판정에도 목록에도 넣지 않는다
+  const halts = rel.filter((f) => /매매거래정지/.test(norm(f.title)) && !isTechnicalHalt(f.title));
   let status: RiskStatus = "NORMAL";
   let summary = "최근 1년 실질심사·상장폐지 관련 공시 없음";
   if (reviews.length) {
@@ -1002,19 +1020,29 @@ export function evalReview(g: GovernanceData, ctx: EvalContext): RiskCheckOutcom
     status = resolvedRe.test(latest) ? "WARNING" : "CRITICAL";
     summary = `${reviews[0].date} ${reviews[0].title}`;
   }
-  // 매매정지가 걸려 있고 해제가 없으면 (병합·분할 같은 기술적 정지는 뺀다)
-  const latestHalt = halts[0];
-  if (latestHalt && !/정지해제/.test(norm(latestHalt.title)) && !technical.test(norm(latestHalt.title))) {
-    if (status !== "CRITICAL") summary = `${latestHalt.date} ${latestHalt.title}`;
-    status = worst(status, "WARNING");
+  // 지금 정지 중인가: 가장 최근 정지 뒤에 해제 공시도, 거래도 없으면
+  const lastHalt = halts.find((f) => !/정지해제/.test(norm(f.title)));
+  const notes: string[] = [];
+  if (lastHalt) {
+    const released = halts.some((f) => /정지해제/.test(norm(f.title)) && f.date >= lastHalt.date);
+    const traded = tradedAfter(m, lastHalt.date);
+    // 시세가 없으면 30일 안의 정지만 진행 중으로 본다
+    const ongoing = !released && (traded === null ? within(lastHalt, ctx.today, 30) : !traded);
+    if (ongoing) {
+      if (status !== "CRITICAL") summary = `매매거래정지 중: ${lastHalt.date} ${lastHalt.title}`;
+      status = worst(status, "WARNING");
+    } else if (!released && traded) {
+      notes.push(`${lastHalt.date} 정지 뒤 거래 재개`);
+    }
   }
   const shown = newestFirst([...new Set([...reviews, ...halts])]);
   return {
     checkId: id,
     status,
     summary,
-    details: shown.slice(0, 8).map((f) => `${f.date} ${f.title}`),
-    rule: "충족: 상장적격성 실질심사·상장폐지 사유 발생 후 해소 공시 없음 · 주의: 매매거래정지 중이거나 실질심사 대상 제외 이력",
+    details: [...shown.slice(0, 8).map((f) => `${f.date} ${f.title}`), ...notes],
+    rule:
+      "충족: 상장적격성 실질심사·상장폐지 사유 발생 후 해소 공시 없음 · 주의: 지금 매매거래정지 중이거나 실질심사 대상 제외 이력 (무상증자·병합 등 기술적 정지는 제외)",
     sources: filingSources(shown),
   };
 }
@@ -1363,7 +1391,7 @@ export function evaluateAll(inputs: RiskInputs, ctx: EvalContext): RiskCheckOutc
     evalEmbezzlement(inputs.governance, ctx),
     evalRehabilitation(inputs.governance, ctx),
     evalDesignation(inputs.governance, ctx),
-    evalReview(inputs.governance, ctx),
+    evalReview(inputs.governance, ctx, inputs.market),
     evalPeriodicReports(inputs.governance, ctx),
   ];
 }

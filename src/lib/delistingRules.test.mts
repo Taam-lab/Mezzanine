@@ -308,6 +308,22 @@ test("실질심사·매매정지", () => {
   // 병합·분할 같은 기술적 정지는 무시
   assert.equal(evalReview(g([f("2026-12-10", "주권매매거래정지 (주식의 병합, 분할 등 전자등록 변경, 말소)")]), KOSDAQ).status, "NORMAL");
   assert.equal(evalReview(g([f("2026-12-10", "주권매매거래정지 (회생절차개시신청)")]), KOSDAQ).status, "WARNING");
+  // 무상증자 정지는 위험 신호가 아니다 — 판정에서도 목록에서도 뺀다
+  const bonus = evalReview(g([f("2026-07-16", "주권매매거래정지 (무상증자)")]), KOSDAQ, market(barsEndingAt("2026-12-18", 120, () => 5000), 1e7));
+  assert.equal(bonus.status, "NORMAL");
+  assert.deepEqual(bonus.details, []);
+  assert.equal(evalReview(g([f("2026-12-15", "주권매매거래정지 (무상증자)")]), KOSDAQ).status, "NORMAL");
+  // 위험 사유라도 정지 뒤 거래가 이어졌으면 이미 풀린 것 (해제 공시가 따로 없어도)
+  const resumed = evalReview(g([f("2026-09-01", "주권매매거래정지 (불성실공시법인 지정)")]), KOSDAQ, market(barsEndingAt("2026-12-18", 120, () => 5000), 1e7));
+  assert.equal(resumed.status, "NORMAL");
+  assert.ok(resumed.details?.some((d) => d.includes("거래 재개")));
+  // 정지 뒤 거래량이 0 이면 아직 정지 중
+  const haltedBars = barsEndingAt("2026-12-18", 120, () => 5000).map((b) => (b.date > "2026-12-01" ? { ...b, volume: 0 } : b));
+  const halted = evalReview(g([f("2026-12-01", "주권매매거래정지 (감사의견 거절)")]), KOSDAQ, market(haltedBars, 1e7));
+  assert.equal(halted.status, "WARNING");
+  assert.match(halted.summary, /정지 중/);
+  // 시세가 없으면 30일 안의 정지만 진행 중으로 본다
+  assert.equal(evalReview(g([f("2026-08-01", "주권매매거래정지 (풍문 또는 보도 관련)")]), KOSDAQ).status, "NORMAL");
 });
 
 test("회생·파산", () => {
