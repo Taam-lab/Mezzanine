@@ -37,3 +37,10 @@ Next.js 14 + Prisma(Supabase Postgres) 웹앱은 Vercel, `worker/`(Python)는 Re
 (`document.xml`, `src/lib/dartDocument.ts`)이고, 웹사이트는 시간 예산(`WebBudget`) 안에서만
 보조로 시도한다. 기다리다 함수 제한시간을 넘기면 화면에는 JSON 대신 타임아웃 응답이 간다.
 샌드박스에서는 웹사이트가 열리니, 운영과 같은지 보려면 웹사이트 요청을 막고 시험한다.
+
+## 풋옵션 회차표
+
+조기상환청구권 회차별 청구기간(`putOptionSchedule`, 대시보드의 "현재 행사 가능" 알림이 쓴다)은
+`src/lib/putScheduleTables.ts` 가 본문 텍스트에서 표 단위로 읽는다. 표 머리글로 풋/콜 표를
+가르고, 청구기간 두 칸은 날짜로 고른다. 고친 뒤에는 `npm test` 를 돌리고, 새로 틀린 양식은
+그 공시의 표 앞뒤를 잘라 `putScheduleTables.test.mts` 에 추가한다.

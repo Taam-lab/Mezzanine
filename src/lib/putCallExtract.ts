@@ -20,6 +20,8 @@
  *   매매가액 산식: ... 연 X.X%의 이율 ...
  */
 
+import { extractPutSchedule } from "./putScheduleTables";
+
 export interface PutOptionScheduleRow {
   from: string; // YYYY-MM-DD
   to: string;
@@ -314,8 +316,11 @@ export function extractPutCall(text: string): PutCallExtraction {
       // 세부 조항 쪽: "중도상환청구권보장수익률(YTC)인 연 복리 7%",
       // "3개월 단위 연복리 0.1%의 수익률이 보장된", "복리 연 3.0%의 수익률"
       matchSkippingLateInterest(callText, /(?:보장\s*수익[률율]|YTC)[^%]{0,40}?([\d.]+)\s*%/g) ??
+      // "매도청구수익률 분기단위 연복리 1.0%를 적용하여" (펨트론 2025.04.09)
+      matchSkippingLateInterest(callText, /매도\s*청구\s*(?:권\s*)?(?:행사\s*)?(?:보장\s*)?(?:수익[률율]|이율|이자율)[^%]{0,40}?([\d.]+)\s*%/g) ??
       matchSkippingLateInterest(callText, /(?:복리|단리)\s*(?:연\s*)?([\d.]+)\s*%\s*의?\s*(?:수익률|이율|이자율)/g) ??
-      matchSkippingLateInterest(callText, /연\s*(?:복리\s*|단리\s*)?([\d.]+)\s*%\s*의?\s*(?:수익률|이율|이자율)/g);
+      matchSkippingLateInterest(callText, /연\s*(?:복리\s*|단리\s*)?([\d.]+)\s*%\s*의?\s*(?:수익률|이율|이자율)/g) ??
+      matchSkippingLateInterest(callText, /연\s*(?:복리|단리)\s*([\d.]+)\s*%\s*(?:를|을)?\s*적용/g);
     if (rateMatch) {
       const n = parseFloat(rateMatch[1]);
       if (Number.isFinite(n) && n <= 100) result.callOptionRate = n;
@@ -341,77 +346,13 @@ export function extractPutCall(text: string): PutCallExtraction {
     !/\d+\s*(?:개월|년)/.test(putHeadProbe) &&
     /(?:요구|청구)\s*할\s*수\s*없|해당\s*사항\s*(?:이\s*)?없|없음|(?:이|은|는)\s*없다/.test(putHeadProbe);
   if (putIdx !== -1 && !noPut) {
-    // 5000자 넉넉히 스캔 (풋옵션 표는 만기까지 회차가 이어져 여러 페이지 걸침).
-    // 근처 다른 표(이자지급, 매도청구권)에서 잘못 잡히는 행은 아래에서 outlier 로 제거.
+    // 풋 단락(제목 뒤 5000자): 조기상환수익률과, 회차표가 없을 때의 시작·종료일 폴백에 쓴다.
     const putSec = putSecProbe;
 
-    // 1순위: 표 행 패턴 "N차 <From date> <To date>"
-    //   회차 표기: 1차 / 10차 / 100차 / 제1회 / 제N차 / N회차 등 다양한 변형 커버.
-    const rowRe = /(?:제\s*)?(?:\d{1,3})\s*(?:차|회차|회)\D{0,20}(\d{4})[년\-./\s]{1,3}(\d{1,2})[월\-./\s]{1,3}(\d{1,2})[일]?[\s\S]{1,40}?(\d{4})[년\-./\s]{1,3}(\d{1,2})[월\-./\s]{1,3}(\d{1,2})[일]?/g;
-    let rows: Array<{ from: string; to: string }> = [];
-    let rm: RegExpExecArray | null;
-    while ((rm = rowRe.exec(putSec)) !== null) {
-      const from = normalizeDate(rm[1], rm[2], rm[3]);
-      const to = normalizeDate(rm[4], rm[5], rm[6]);
-      // 풋옵션 행사기간은 통상 ≤30일. 45일 초과 → 근처 이자지급 표(3개월 짜리)를
-      // 잘못 매칭한 것이므로 폐기. 또한 뒤집힌 값(from>to)이나 to-from > 1년도 제외.
-      const fromMs = new Date(from).getTime();
-      const toMs = new Date(to).getTime();
-      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue;
-      const days = Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
-      if (days < 0 || days > 45) continue;
-      rows.push({ from, to });
-    }
-    // Cadence 기반 클러스터링:
-    //   진짜 풋옵션 회차는 quarterly (~90일) 간격. 정렬한 뒤 successive gap 이
-    //   [60, 120]일 범위 안에 있는 연속 구간을 그룹으로 묶고, 가장 큰 그룹만 남김.
-    //   → 마이크로디지탈 케이스: 이자표 5행 (quarterly) + 실제 풋 12행 (quarterly)
-    //     사이의 gap 이 30일이라 max-gap 로직으로는 못 잡음. 이 짧은 gap 이 두 표의
-    //     경계라는 걸 여기서 감지.
-    if (rows.length >= 4) {
-      const sortedRows = [...rows].sort((a, b) => a.from.localeCompare(b.from));
-      const dayMs = 24 * 60 * 60 * 1000;
-      const dates = sortedRows.map((r) => new Date(r.from).getTime());
-      const groups: number[][] = [];
-      let current: number[] = [0];
-      for (let i = 1; i < dates.length; i++) {
-        const gapDays = Math.round((dates[i] - dates[i - 1]) / dayMs);
-        // 60~120일: quarterly 허용 범위 (2월 짧은달 포함 89일 ~ 3월 92일 커버).
-        // 그 외 gap 은 표 경계로 판단.
-        if (gapDays >= 60 && gapDays <= 120) {
-          current.push(i);
-        } else {
-          groups.push(current);
-          current = [i];
-        }
-      }
-      groups.push(current);
-      // 가장 큰 그룹만 유지. 동률이면 뒤쪽 (미래) 그룹 우선 — 이자표는 통상 앞에 오고
-      // 풋옵션은 뒤에 오므로 tiebreak 로 뒤 유리.
-      groups.sort((a, b) =>
-        b.length !== a.length ? b.length - a.length : b[0] - a[0],
-      );
-      const keep = new Set(groups[0]);
-      rows = sortedRows.filter((_, i) => keep.has(i));
-    }
-
-    // 대안 표 형식: "지급일 FROM TO {전자등록금액|N.NNN%}" 3열 (SK케미칼/무학 EB 스타일).
-    // 3개 연속 날짜 뒤에 마커 (전자등록금액/권면총액/사채원금/사채금액) 또는 백분율 이 오는 패턴.
-    if (rows.length === 0) {
-      const threeColRe =
-        /(\d{4})[년\-./\s]{1,3}(\d{1,2})[월\-./\s]{1,3}(\d{1,2})[일]?\s+(\d{4})[년\-./\s]{1,3}(\d{1,2})[월\-./\s]{1,3}(\d{1,2})[일]?\s+(\d{4})[년\-./\s]{1,3}(\d{1,2})[월\-./\s]{1,3}(\d{1,2})[일]?\s*(?:전자등록금액|권면총액|사채원금|사채금액|[\d.]+\s*%)/g;
-      let m: RegExpExecArray | null;
-      while ((m = threeColRe.exec(putSec)) !== null) {
-        const from = normalizeDate(m[4], m[5], m[6]);
-        const to = normalizeDate(m[7], m[8], m[9]);
-        const fromMs = new Date(from).getTime();
-        const toMs = new Date(to).getTime();
-        if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue;
-        const days = Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
-        if (days < 0 || days > 45) continue;
-        rows.push({ from, to });
-      }
-    }
+    // 1순위: 풋 회차표 (src/lib/putScheduleTables.ts). 표 머리글로 풋/콜 표를 가르고,
+    // 날짜로 청구기간 두 칸을 고른 뒤 날짜순으로 정렬한다. 본문 전체를 넘기는 이유:
+    // 회차표가 "22. 기타 투자판단에 참고할 사항"에 따로 있는 공시가 많다.
+    const rows: PutOptionScheduleRow[] = extractPutSchedule(text);
 
     if (rows.length > 0) {
       result.putOptionStartDate = rows[0].from;
