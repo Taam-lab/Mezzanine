@@ -27,6 +27,9 @@ interface ParseResult {
   _rawDecision?: Record<string, unknown>;
   _scrapeStatus?: string;
   _extractedPutCall?: Record<string, unknown>;
+  /** 정정 이력 추적, 정형 API와 원문 값 차이 등 사용자가 확인할 안내 */
+  notices?: string[];
+  _apiStatus?: string;
 }
 
 function NewPositionContent() {
@@ -211,6 +214,13 @@ function NewPositionContent() {
                   {parseResult.autoFilledFields.length}개 항목이 자동으로 채워졌습니다.
                   아래 폼에서 검토 후 저장해주세요.
                 </p>
+                {parseResult.notices && parseResult.notices.length > 0 && (
+                  <ul className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2 space-y-1 list-disc list-inside">
+                    {parseResult.notices.map((n, i) => (
+                      <li key={i} className="whitespace-pre-wrap">{n}</li>
+                    ))}
+                  </ul>
+                )}
                 {parseResult.failedFields.length > 0 && (
                   <>
                     <p className="text-xs text-yellow-700 mt-1">
@@ -234,9 +244,12 @@ function NewPositionContent() {
                       DART 정형 API 응답 보기
                     </summary>
                     <div className="mt-2 space-y-2">
+                      {parseResult._apiStatus && (
+                        <p className="text-xs text-gray-600">정형 API: {parseResult._apiStatus}</p>
+                      )}
                       {parseResult._meta && (
                         <div className="text-xs bg-white p-2 rounded border border-gray-200">
-                          <p className="font-medium text-gray-700 mb-1">공시 메타 (list.json):</p>
+                          <p className="font-medium text-gray-700 mb-1">공시 메타:</p>
                           <pre className="text-gray-600 whitespace-pre-wrap break-all font-mono">
                             {JSON.stringify(parseResult._meta, null, 2)}
                           </pre>
@@ -258,7 +271,7 @@ function NewPositionContent() {
 
             <div className="border-t border-gray-100 pt-4">
               <p className="text-xs text-gray-500">
-                지원 공시: 전환사채권 발행결정, 신주인수권부사채권 발행결정, 교환사채권 발행결정, 증권신고서(채무증권)
+                지원 공시: 전환사채권·신주인수권부사채권·교환사채권 발행결정 (주요사항보고서, 정정공시 포함 — 정정공시는 정정 후 값으로 채웁니다)
               </p>
             </div>
           </CardContent>
