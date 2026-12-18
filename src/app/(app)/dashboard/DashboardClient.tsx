@@ -557,8 +557,10 @@ export default function DashboardClient({
       const dbAlerts: UiAlert[] = dbAlertRes.map(toUiAlert);
 
       setStats({ totalPositions: positions.length, topRisers, topFallers });
+      // 주가 알림은 최근 알림 카드에 넣지 않는다 (주가 변동 TOP 5 가 보여 준다).
+      // 아래에서 DB 에는 저장한다 — 알림함·푸시용.
       setAlertList(
-        [...priceAlerts, ...dbAlerts].sort((a, b) =>
+        [...dbAlerts].sort((a, b) =>
           a.isoDate < b.isoDate ? 1 : a.isoDate > b.isoDate ? -1 : 0,
         ),
       );
@@ -632,7 +634,6 @@ export default function DashboardClient({
           // 티가 났다 — DB 쪽은 formatDateTime, 피드 쪽은 스크랩 원문 문자열).
           // sourceUrl 로 합치고, id 가 있는 DB 쪽을 남긴다 (삭제 버튼이 id 를 쓴다).
           const mergedAlerts = dedupeAlerts([
-            ...priceAlerts,
             ...dbAlerts,
             ...disclosureAlerts,
           ]).sort((a, b) => (a.isoDate < b.isoDate ? 1 : a.isoDate > b.isoDate ? -1 : 0));
@@ -886,7 +887,7 @@ export default function DashboardClient({
             <CardTitle>최근 알림</CardTitle>
             <div className="flex items-center gap-3">
               <span className="text-xs text-gray-400 hidden sm:inline">
-                주가 ±5% · 전일/당일 공시
+                전일/당일 공시 · 전환가 조정
               </span>
               {alertList.some((a) => a.id) && (
                 <button
