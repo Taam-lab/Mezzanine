@@ -5,32 +5,15 @@
 - 한국투자증권 API: 키 등록 시 자동 전환 (Phase 2)
 """
 
-import os
 import asyncio
 import httpx
 from datetime import datetime, date, timedelta
 from sqlalchemy import text
 
-from db import AsyncSessionLocal, utcnow, kst_day_start_utc
+from db import AsyncSessionLocal, utcnow
 
-# 주가 급등락 알림 기준. 대시보드(src/app/(app)/dashboard/DashboardClient.tsx)와
-# 같은 값을 써야 한다 — 한쪽만 고치면 같은 사건이 두 심각도로 들어온다.
-#   긴급(CRITICAL): ±20% 이상 / 중요(WARNING): ±10% 이상
-PRICE_URGENT_PCT = float(os.getenv("PRICE_URGENT_PCT", "20.0"))
-PRICE_CHANGE_THRESHOLD = float(os.getenv("PRICE_CHANGE_THRESHOLD", "10.0"))
-
-
-async def get_price_threshold(session) -> float:
-    result = await session.execute(
-        text("SELECT value FROM system_settings WHERE key = 'price_change_threshold'")
-    )
-    row = result.fetchone()
-    if row:
-        try:
-            return float(row[0])
-        except ValueError:
-            pass
-    return PRICE_CHANGE_THRESHOLD
+# 주가 급등락 알림은 만들지 않는다 — 대시보드의 "주가 변동 TOP 5" 가 보여 주고,
+# 알림함에 같은 내용이 쌓여 공시 알림을 밀어냈다. 이 job 은 시세 스냅샷만 저장한다.
 
 
 async def fetch_naver_price(ticker: str) -> dict | None:
@@ -136,68 +119,6 @@ async def save_price_snapshot(session, position_id: str, price_data: dict):
     await session.commit()
 
 
-async def create_price_alert(session, position_id: str, company_name: str,
-                              price: float, change_rate: float):
-    """급등락 알림 생성 — 포지션·심각도·KST 하루당 1건.
-
-    예전엔 5분 폴링마다 중복 확인 없이 INSERT 해서, 임계값을 넘은 날엔 종목 하나가
-    하루 수십 건(장중 78회)의 긴급 알림을 쌓았다. 타입도 'PRICE_MOVEMENT' 라 대시보드가
-    만드는 'PRICE_MOVE' 와 같은 사건이 두 번 보였다.
-
-    대시보드(POST /api/alerts)와 같은 타입·문구·중복 기준을 쓴다:
-      - 같은 포지션·타입·심각도 알림이 오늘(KST) 이미 있으면 스킵
-      - 같은 문구(=같은 등락률)가 48시간 안에 있으면 스킵
-    """
-    import uuid
-
-    urgent = abs(change_rate) >= PRICE_URGENT_PCT
-    severity = "CRITICAL" if urgent else "WARNING"
-    # 중요(±10%대)는 방향어 없이, 긴급(±20% 이상)만 "급등/급락" 을 붙인다 — 대시보드와 같은 문구.
-    if urgent:
-        direction = "급등" if change_rate > 0 else "급락"
-        sign = "+" if change_rate >= 0 else ""
-        title = f"[{company_name}] 주가 {sign}{change_rate:.2f}% {direction}"
-    else:
-        sign = "+" if change_rate >= 0 else ""
-        title = f"[{company_name}] 주가 {sign}{change_rate:.2f}%"
-
-    dup = await session.execute(
-        text("""
-            SELECT 1 FROM alerts
-             WHERE position_id = :pid AND alert_type = 'PRICE_MOVE'
-               AND ((severity = :severity AND created_at >= :day_start)
-                    OR (title = :title AND created_at >= :since48h))
-             LIMIT 1
-        """),
-        {
-            "pid": position_id,
-            "severity": severity,
-            "day_start": kst_day_start_utc(),
-            "title": title,
-            "since48h": utcnow() - timedelta(hours=48),
-        },
-    )
-    if dup.fetchone():
-        return
-
-    await session.execute(
-        text("""
-            INSERT INTO alerts (id, position_id, alert_type, severity, title, body, created_at)
-            VALUES (:id, :pid, 'PRICE_MOVE', :severity, :title, :body, :cat)
-        """),
-        {
-            "id": str(uuid.uuid4()),
-            "pid": position_id,
-            "severity": severity,
-            "title": title,
-            "body": f"현재가: {price:,.0f}원",
-            "cat": utcnow(),
-        },
-    )
-    await session.commit()
-    print(f"[Price] {'🚨' if urgent else '⚠️'} {severity} 알림: {title}")
-
-
 async def poll_prices_realtime():
     """장중 주가 폴링"""
     now = datetime.now()  # 컨테이너 TZ=Asia/Seoul → KST 벽시계
@@ -211,8 +132,6 @@ async def poll_prices_realtime():
     print(f"[Price] 장중 주가 폴링 시작 — {now}")
 
     async with AsyncSessionLocal() as session:
-        threshold = await get_price_threshold(session)
-
         result = await session.execute(
             text("SELECT id, underlying_ticker, underlying_company_name FROM positions WHERE is_active = true")
         )
@@ -233,13 +152,6 @@ async def poll_prices_realtime():
             try:
                 for p in same_ticker:
                     await save_price_snapshot(session, p["id"], price_data)
-
-                    change_rate = price_data.get("change_rate", 0)
-                    if abs(change_rate) >= threshold:
-                        await create_price_alert(
-                            session, p["id"], p["company_name"],
-                            price_data["price"], change_rate
-                        )
             except Exception as e:
                 # 한 종목의 DB 오류가 세션을 "aborted transaction" 상태로 남겨
                 # 나머지 종목까지 전부 실패하지 않도록 롤백하고 넘어간다.

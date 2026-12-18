@@ -19,7 +19,6 @@ export async function GET(req: NextRequest) {
   settings.forEach((s) => (map[s.key] = s.value));
 
   const defaults = {
-    price_change_threshold: "10",
     polling_interval: "5",
     allowed_domains: process.env.ALLOWED_DOMAINS || "miraeasset.com",
   };

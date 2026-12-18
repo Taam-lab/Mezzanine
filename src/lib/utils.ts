@@ -95,10 +95,16 @@ export const SEVERITY_LEVELS = ["CRITICAL", "WARNING", "INFO"] as const;
 export const ALERT_TYPES = [
   "RISK",
   "NEWS",
-  "PRICE_MOVEMENT",
   "DISCLOSURE",
   "CONVERSION_PRICE_ADJUSTMENT",
 ] as const;
+
+/**
+ * 주가 급등락 알림 타입. 더 만들지 않고(대시보드·워커·POST /api/alerts 모두),
+ * 예전에 쌓인 것도 알림함·뱃지·대시보드에서 보이지 않게 거른다.
+ * 주가 변동은 대시보드의 "주가 변동 TOP 5" 가 보여 준다. PRICE_MOVEMENT 는 워커의 옛 이름.
+ */
+export const PRICE_ALERT_TYPES = ["PRICE_MOVE", "PRICE_MOVEMENT"];
 
 export const SEVERITY_LABEL: Record<string, string> = {
   CRITICAL: "긴급",

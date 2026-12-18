@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { PRICE_ALERT_TYPES } from "@/lib/utils";
 import {
   positionListQuery,
   toPositionListItems,
@@ -22,8 +23,6 @@ export interface DashboardAlert {
   metadata: string | null;
 }
 
-export const PRICE_ALERT_TYPES = ["PRICE_MOVE", "PRICE_MOVEMENT"];
-
 /**
  * 최근 알림. alerts_created_at_idx (created_at DESC) 를 그대로 타므로
  * 정렬 비용 없이 상위 N 건만 읽는다.
@@ -34,8 +33,7 @@ export const PRICE_ALERT_TYPES = ["PRICE_MOVE", "PRICE_MOVEMENT"];
  */
 function dashboardAlertsQuery(limit: number) {
   return prisma.alert.findMany({
-    // 주가 급등락 알림은 최근 알림 카드에 넣지 않는다 — 옆의 "주가 변동 TOP 5" 가 보여 준다.
-    // (알림함·푸시에는 그대로 간다. PRICE_MOVEMENT 는 워커가 예전에 쓰던 이름)
+    // 예전에 쌓인 주가 급등락 알림은 보이지 않게 (utils.PRICE_ALERT_TYPES)
     where: { alertType: { notIn: PRICE_ALERT_TYPES } },
     select: {
       id: true,
