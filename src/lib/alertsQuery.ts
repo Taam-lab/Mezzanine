@@ -1,5 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import { DEFAULT_USER_EMAIL } from "@/lib/defaultUser";
+import { PRICE_ALERT_TYPES } from "@/lib/utils";
+
+/** 예전에 쌓인 주가 급등락 알림은 보이지 않게 (utils.PRICE_ALERT_TYPES) */
+const VISIBLE = { alertType: { notIn: PRICE_ALERT_TYPES } };
 
 /**
  * "안 읽음" = 이 사용자의 읽음 상태 행(isRead=true)이 없는 알림.
@@ -43,7 +47,7 @@ export async function getAlertList(opts: {
   const mine = { user: { email: DEFAULT_USER_EMAIL } };
 
   const rows = await prisma.alert.findMany({
-    where: unreadOnly ? unreadWhere() : {},
+    where: unreadOnly ? { ...VISIBLE, ...unreadWhere() } : VISIBLE,
     select: {
       id: true,
       alertType: true,
@@ -65,5 +69,5 @@ export async function getAlertList(opts: {
 
 /** 헤더 뱃지용 미확인 개수. */
 export async function countUnreadAlerts(): Promise<number> {
-  return prisma.alert.count({ where: unreadWhere() });
+  return prisma.alert.count({ where: { ...VISIBLE, ...unreadWhere() } });
 }

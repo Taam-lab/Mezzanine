@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getDefaultUserId } from "@/lib/defaultUser";
 import { sendTelegramAlert } from "@/lib/telegram";
 import { getAlertList, countUnreadAlerts } from "@/lib/alertsQuery";
+import { PRICE_ALERT_TYPES } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -39,48 +40,9 @@ async function cleanupStaleDisclosures(): Promise<void> {
   }
 }
 
-/** 오늘 KST 자정을 UTC Date 로 */
-function kstDayStart(): Date {
-  const kstNow = new Date(Date.now() + 9 * 3600_000);
-  return new Date(
-    Date.UTC(kstNow.getUTCFullYear(), kstNow.getUTCMonth(), kstNow.getUTCDate()) -
-      9 * 3600_000,
-  );
-}
-
-/**
- * 오늘 생성된 PRICE_MOVE 알림 중 (positionId, severity) 가 같은 것이 여러 개면
- * 가장 오래된 것만 남기고 삭제. 동시 POST 의 check-then-insert race 로 생긴
- * 중복을 사후 정리.
- */
-async function dedupeSweepPriceMoves(): Promise<void> {
-  try {
-    const todays = await prisma.alert.findMany({
-      where: { alertType: "PRICE_MOVE", createdAt: { gte: kstDayStart() } },
-      select: { id: true, positionId: true, severity: true, createdAt: true },
-      orderBy: { createdAt: "asc" },
-    });
-    const seen = new Set<string>();
-    const toDelete: string[] = [];
-    for (const a of todays) {
-      const key = `${a.positionId ?? "none"}:${a.severity}`;
-      if (seen.has(key)) toDelete.push(a.id);
-      else seen.add(key);
-    }
-    if (toDelete.length > 0) {
-      await prisma.$transaction([
-        prisma.alertUserStatus.deleteMany({ where: { alertId: { in: toDelete } } }),
-        prisma.alert.deleteMany({ where: { id: { in: toDelete } } }),
-      ]);
-    }
-  } catch {
-    // ignore
-  }
-}
-
 interface IncomingAlert {
   positionId?: string | null;
-  alertType: string; // "PRICE_MOVE" | "DISCLOSURE" | ...
+  alertType: string; // "DISCLOSURE" | "CONVERSION_PRICE_ADJUSTMENT" | ...
   severity: "CRITICAL" | "WARNING" | "INFO";
   title: string;
   body?: string | null;
@@ -129,30 +91,18 @@ export async function POST(req: NextRequest) {
     let created = 0;
     for (const a of alerts) {
       if (!a?.title || !a.alertType || !a.severity) continue;
+      // 주가 급등락 알림은 받지 않는다 (utils.PRICE_ALERT_TYPES). 예전 JS 가 남은 화면이 보내도
+      // 저장·텔레그램 발송 모두 하지 않는다.
+      if (PRICE_ALERT_TYPES.includes(a.alertType)) continue;
 
       // dedup
       //   - sourceUrl 이 있으면 DB 의 @@unique([alertType, sourceUrl]) 가 막는다.
       //     앱에서 findFirst 로 먼저 확인하던 방식은 동시 요청 두 건이 모두
       //     "없음" 을 보고 둘 다 INSERT 하는 race 를 못 막았다 (탭 2개면 재현).
       //     아래 create 를 그대로 시도하고 P2002 가 나면 넘어간다.
-      //   - sourceUrl 이 없는 타입(PRICE_MOVE 등)은 제약을 걸 수 없으므로
-      //     기존 시간창 검사를 유지한다. PRICE_MOVE 는 KST 당일 기준 —
-      //     하한가에 하루 종일 붙어있어도 같은 날 같은 severity 는 한 번만.
+      //   - sourceUrl 이 없는 타입은 제약을 걸 수 없으므로 시간창으로 검사한다.
       if (!a.sourceUrl && a.positionId) {
-        let since: Date;
-        if (a.alertType === "PRICE_MOVE") {
-          // KST 자정 (UTC+9): 오늘 KST 날짜의 00:00 을 UTC 로 환산
-          const kstNow = new Date(Date.now() + 9 * 3600_000);
-          since = new Date(
-            Date.UTC(
-              kstNow.getUTCFullYear(),
-              kstNow.getUTCMonth(),
-              kstNow.getUTCDate(),
-            ) - 9 * 3600_000,
-          );
-        } else {
-          since = new Date(Date.now() - (a.dedupWithinMinutes ?? 60) * 60_000);
-        }
+        const since = new Date(Date.now() - (a.dedupWithinMinutes ?? 60) * 60_000);
         const existing = await prisma.alert.findFirst({
           where: {
             positionId: a.positionId,
@@ -164,14 +114,7 @@ export async function POST(req: NextRequest) {
         });
         if (existing) continue;
 
-        // 2차 방어: 완전히 같은 문구(=같은 등락률)가 48시간 안에 이미 나갔으면 스킵.
-        //
-        // 위의 "KST 당일" 창은 장중 등락률이 -6.54% -> -6.43% 로 흔들릴 때의
-        // 도배를 막지만, 자정을 넘기면 리셋된다. 장 시작 전 네이버는 직전 거래일
-        // 종가의 등락률을 그대로 주므로, 어제와 글자까지 똑같은 알림이 오늘
-        // 아침에 다시 만들어졌다. 수치가 동일하다는 건 새 사건이 아니라는 뜻이다.
-        //
-        // 공휴일처럼 클라이언트의 장중 검사(요일+시간)로 못 거르는 경우까지 여기서 막힌다.
+        // 2차 방어: 완전히 같은 문구가 48시간 안에 이미 나갔으면 스킵.
         const sameText = await prisma.alert.findFirst({
           where: {
             positionId: a.positionId,
@@ -221,9 +164,6 @@ export async function POST(req: NextRequest) {
         }).catch(() => {});
       }
     }
-
-    // sourceUrl 이 없어 DB 제약으로 막을 수 없는 타입(PRICE_MOVE)의 race 정리.
-    dedupeSweepPriceMoves().catch(() => {});
 
     return NextResponse.json({ created });
   } catch (err) {

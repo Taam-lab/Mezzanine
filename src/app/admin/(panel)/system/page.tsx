@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/Input";
 import { Save, CheckCircle2, Gauge } from "lucide-react";
 
 interface SystemSettings {
-  price_change_threshold: string;
   polling_interval: string;
   allowed_domains: string;
 }
@@ -119,7 +118,6 @@ function DiagnosticsCard({ adminPwd }: { adminPwd: () => string }) {
 
 export default function AdminSystemPage() {
   const [settings, setSettings] = useState<SystemSettings>({
-    price_change_threshold: "10",
     polling_interval: "5",
     allowed_domains: "miraeasset.com",
   });
@@ -168,17 +166,6 @@ export default function AdminSystemPage() {
           <CardTitle>모니터링 설정</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <Input
-            label="주가 급등락 임계값 (%)"
-            type="number"
-            min={1}
-            max={50}
-            value={settings.price_change_threshold}
-            onChange={(e) =>
-              setSettings((p) => ({ ...p, price_change_threshold: e.target.value }))
-            }
-            hint="전일 종가 대비 이 값 이상 변동 시 알림 발송 (기본 10%)"
-          />
           <Input
             label="폴링 주기 (분)"
             type="number"

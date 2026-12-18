@@ -77,7 +77,7 @@ interface UiAlert {
   url?: string;
   date: string; // 표시용
   isoDate: string; // 정렬용
-  kind: "disclosure" | "price" | "db";
+  kind: "disclosure" | "db";
   ticker?: string;
 }
 
@@ -164,29 +164,6 @@ function toUiAlert(a: DbAlertItem): UiAlert {
 }
 
 /**
- * 지금이 한국 증시 정규장 시간인지 (평일 09:00~15:30 KST).
- *
- * 장 시작 전이나 마감 후에 네이버를 조회하면 직전 거래일의 종가와 그때의
- * 등락률이 그대로 돌아온다. 그걸 실시간 시세로 믿고 알림을 만들면, 어제 -10%
- * 하락한 종목이 오늘 아침 07:38 에 "새 급락 알림" 으로 다시 뜬다 (dedup 은
- * KST 자정에 리셋되므로 매일 아침 반복됐다).
- *
- * 장중이 아니면 새 가격 알림을 만들지 않는다. 장중에 이미 저장된 알림은
- * DB 에서 그대로 내려오므로 화면에서 사라지지는 않는다.
- *
- * 공휴일까지는 요일로 가릴 수 없어서, 서버 쪽에 동일 수치 재발송을 막는
- * 2차 방어를 함께 뒀다 (api/alerts 의 title 기반 48시간 dedup).
- */
-function isKoreanMarketOpen(now: Date): boolean {
-  // UTC 에 +9h 를 더해 KST 벽시계를 getUTC* 로 읽는다 (실행 환경 TZ 에 무관).
-  const kst = new Date(now.getTime() + 9 * 3600_000);
-  const day = kst.getUTCDay(); // 0=일, 6=토
-  if (day === 0 || day === 6) return false;
-  const minutes = kst.getUTCHours() * 60 + kst.getUTCMinutes();
-  return minutes >= 9 * 60 && minutes <= 15 * 60 + 30;
-}
-
-/**
  * 같은 사건을 가리키는 알림을 하나로 합친다.
  *
  * 한 공시가 두 경로로 들어온다: 피드 스크랩이 방금 만든 것과, 이전 스캔에서
@@ -237,16 +214,6 @@ function feedTickerEntries(positions: PositionSlim[]): { tickers: string[]; entr
  * props 로 내려주므로 첫 화면에 요약 타일·풋 카드·알림이 이미 채워져 있다.
  * 클라이언트는 느린 외부 데이터(네이버 시세, 뉴스/공시 피드)만 이어서 붙인다.
  */
-/**
- * 주가 급등락 알림 기준 (KST 장중에만 생성).
- *  - 긴급(CRITICAL): ±20% 이상
- *  - 중요(WARNING):  ±10% 이상
- * worker/jobs/poll_prices.py 도 같은 기준을 쓴다 — 한쪽만 고치면 같은 사건이
- * 두 심각도로 들어온다.
- */
-const PRICE_URGENT_PCT = 20;
-const PRICE_IMPORTANT_PCT = 10;
-
 export default function DashboardClient({
   initialPositions,
   initialAlerts,
@@ -519,74 +486,15 @@ export default function DashboardClient({
         .sort((a, b) => (a.changeRate ?? 0) - (b.changeRate ?? 0))
         .slice(0, 5);
 
-      const priceAlerts: UiAlert[] = [];
-      const nowIso = new Date().toISOString();
-      // 장외 시간의 시세는 직전 거래일 종가다. 그걸로 알림을 만들면 어제 등락이
-      // 오늘 아침 새 알림으로 되풀이된다 — 장중에만 생성한다.
-      const marketOpen = isKoreanMarketOpen(new Date());
-      for (const p of positions) {
-        if (!marketOpen) break;
-        if (!p.isActive) continue;
-        const q = quotes[p.underlyingTicker];
-        const rate = q?.changeRate;
-        if (rate === undefined || rate === null || !Number.isFinite(rate)) continue;
-        const abs = Math.abs(rate);
-        if (abs >= PRICE_URGENT_PCT) {
-          priceAlerts.push({
-            severity: "CRITICAL",
-            title: `[${p.underlyingCompanyName}] 주가 ${rate >= 0 ? "+" : ""}${rate.toFixed(2)}% ${rate >= 0 ? "급등" : "급락"}`,
-            date: formatDateTime(new Date()),
-            isoDate: nowIso,
-            kind: "price",
-            ticker: p.underlyingTicker,
-            url: `/positions/${p.id}`,
-          });
-        } else if (abs >= PRICE_IMPORTANT_PCT) {
-          priceAlerts.push({
-            severity: "WARNING",
-            title: `[${p.underlyingCompanyName}] 주가 ${rate >= 0 ? "+" : ""}${rate.toFixed(2)}%`,
-            date: formatDateTime(new Date()),
-            isoDate: nowIso,
-            kind: "price",
-            ticker: p.underlyingTicker,
-            url: `/positions/${p.id}`,
-          });
-        }
-      }
-
       const dbAlerts: UiAlert[] = dbAlertRes.map(toUiAlert);
 
       setStats({ totalPositions: positions.length, topRisers, topFallers });
-      // 주가 알림은 최근 알림 카드에 넣지 않는다 (주가 변동 TOP 5 가 보여 준다).
-      // 아래에서 DB 에는 저장한다 — 알림함·푸시용.
+      // 주가 급등락 알림은 만들지 않는다 — 주가 변동은 "주가 변동 TOP 5" 가 보여 준다.
       setAlertList(
         [...dbAlerts].sort((a, b) =>
           a.isoDate < b.isoDate ? 1 : a.isoDate > b.isoDate ? -1 : 0,
         ),
       );
-
-      // 가격 알림 DB 저장 (POST /api/alerts, dedup 60분 윈도우)
-      if (priceAlerts.length > 0) {
-        const posByTicker = new Map(positions.map((p) => [p.underlyingTicker, p.id]));
-        fetch("/api/alerts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            alerts: priceAlerts.map((a) => ({
-              positionId: a.ticker ? posByTicker.get(a.ticker) ?? null : null,
-              alertType: "PRICE_MOVE",
-              severity: a.severity,
-              title: a.title,
-              dedupWithinMinutes: 60,
-            })),
-          }),
-        })
-          .then((r) => r.json())
-          .then((d: { created?: number }) => {
-            if (d?.created) notifyAlertsChanged();
-          })
-          .catch(() => {});
-      }
 
       // Step 3: 뉴스/공시 — 힌트로 이미 시작한 preFeedPromise 재사용, 없으면 지금 시작
       if (tickers.length === 0) {
