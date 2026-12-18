@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchDecisionDocument, fetchDisclosureBodyText, type DecisionDocument } from "@/lib/dartScrape";
+import {
+  fetchDecisionDocument,
+  fetchDecisionDocumentOfficial,
+  fetchDisclosureBodyText,
+  type DecisionDocument,
+} from "@/lib/dartScrape";
 import { extractPutCall, type PutCallExtraction } from "@/lib/putCallExtract";
 import {
   parseDecisionBody,
@@ -14,19 +19,23 @@ import { isStockCode } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const maxDuration = 30; // 스크래핑 여유
+export const maxDuration = 60;
+/** 이 안에 응답한다 — 넘기면 Vercel 이 JSON 대신 타임아웃 화면을 돌려준다. */
+const WORK_BUDGET_MS = 40_000;
 
 /**
  * POST /api/parse-disclosure — DART 발행결정 공시 URL → 종목 등록 폼 값.
  *
  * 값을 얻는 길은 둘이다.
  *   1) OpenDART 정형 API (cvbdIsDecsn / bdwtIsDecsn / exbdIsDecsn)
- *   2) 공시 원문의 발행결정 표 (dart.fss.or.kr 뷰어)
+ *   2) 공시 원문의 발행결정 표 — OpenDART 공시서류원본파일(document.xml).
+ *      dart.fss.or.kr 뷰어 화면은 운영(Vercel)에서 막히므로 키가 없거나
+ *      원본파일이 없을 때만, 짧은 시간 안에서 시도한다.
  *
  * 정형 API 는 조회 기간(bgn_de/end_de)이 "최초접수일" 기준이다. 정정공시를
  * 정정공시 접수일로 찾으면 "013 조회된 데이타가 없습니다" 가 난다 (최초 공시가
- * 9/11 이고 정정이 10/30 이면 10/30 ±3일에는 아무것도 없다). 원문 화면의 정정
- * 이력에서 최초 공시일을 알아내 그 날짜로 조회한다.
+ * 9/11 이고 정정이 10/30 이면 10/30 ±3일에는 아무것도 없다). 정정신고 표지의
+ * "정정대상 공시서류의 최초제출일"(또는 뷰어의 정정 이력)로 조회한다.
  *
  * 정정공시는 원문 표가 기준이다. 정형 API 가 같은 접수번호의 행을 주면 그 값을
  * 쓰고, 최초 공시 행만 주면 정정 전 값일 수 있으니 원문 표를 먼저 쓴다.
@@ -427,18 +436,35 @@ export async function POST(req: NextRequest) {
 
     const apiKey = process.env.DART_API_KEY;
     const notices: string[] = [];
+    const deadline = Date.now() + WORK_BUDGET_MS;
+    const timeLeft = () => deadline - Date.now();
 
-    // 1단계: 공시 원문 (목차·정정 이력·발행결정 표)
+    // 1단계: 공시 원문 (발행결정 표·정정 표지). 공식 API 원본파일 → 웹사이트 순.
     let doc: DecisionDocument | null = null;
-    let docError: string | undefined;
-    try {
-      doc = await fetchDecisionDocument(rcpNo);
-    } catch (e) {
-      docError = e instanceof Error ? e.message : String(e);
+    const docErrors: string[] = [];
+    if (apiKey) {
+      try {
+        doc = await fetchDecisionDocumentOfficial(rcpNo, apiKey, Date.now() + 25_000);
+      } catch (e) {
+        docErrors.push(`공시원본파일: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
+    if (!doc && timeLeft() > 10_000) {
+      try {
+        // 운영에서는 막혀 있을 수 있다 — 한 번씩, 짧게.
+        doc = await fetchDecisionDocument(rcpNo, {
+          deadline: Date.now() + Math.min(12_000, timeLeft() - 8_000),
+          timeoutMs: 6_000,
+          attempts: 1,
+        });
+      } catch (e) {
+        docErrors.push(`DART 웹사이트: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    const docError = docErrors.length ? docErrors.join(" / ") : undefined;
 
     // 2단계: 발행회사 (corp_code · 종목코드 · 시장)
-    let corpCode = doc?.requestedPage.corpCode;
+    let corpCode = doc?.corpCode;
     let company: DartCompany | null = null;
     let listMeta: DartListItem | null = null;
     let companyError: string | undefined;
@@ -450,7 +476,7 @@ export async function POST(req: NextRequest) {
           companyError = e instanceof Error ? e.message : String(e);
         }
       }
-      if (!company) {
+      if (!company && timeLeft() > 8_000) {
         try {
           listMeta = await fetchDartList(rcpNo, apiKey);
           corpCode = corpCode ?? listMeta?.corp_code;
@@ -460,8 +486,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const reportTitle = doc?.usedPage.title || doc?.requestedPage.title || listMeta?.report_nm;
-    const type = detectMezzanineType(reportTitle);
+    const reportTitle = doc?.title || doc?.requestedTitle || listMeta?.report_nm;
+    const type = detectMezzanineType(reportTitle) ?? detectMezzanineType(doc?.decisionTitle);
     if (!type) {
       if (!doc && !listMeta) {
         return NextResponse.json(
@@ -504,10 +530,10 @@ export async function POST(req: NextRequest) {
       const usedRcpNo = doc?.usedRcpNo ?? rcpNo;
       let bgn: string;
       let end: string;
-      if (doc) {
+      if (doc?.originalDateKnown) {
         bgn = shiftDate(doc.originalDate, -1);
         end = shiftDate(doc.originalDate, 1);
-      } else if (isCorrectionTitle(listMeta?.report_nm)) {
+      } else if (doc || isCorrectionTitle(listMeta?.report_nm)) {
         // 최초 공시일을 모르는 정정공시: 1년 전까지 넓혀 보고 회차로 고른다.
         bgn = shiftDate(rcpNo.slice(0, 8), -365);
         end = shiftDate(rcpNo.slice(0, 8), 3);
@@ -574,7 +600,7 @@ export async function POST(req: NextRequest) {
     // 6단계: 발행회사 / 기초자산
     const issuerName =
       cleanCompanyName(company?.stock_name) ??
-      cleanCompanyName(doc?.requestedPage.corpName) ??
+      cleanCompanyName(doc?.corpName) ??
       cleanCompanyName(listMeta?.corp_name) ??
       cleanCompanyName(company?.corp_name);
     const issuerStock = (company?.stock_code ?? listMeta?.stock_code ?? "").trim().toUpperCase();
@@ -591,14 +617,14 @@ export async function POST(req: NextRequest) {
       const isSelf =
         !target || (issuerName && normalizeCompanyName(target) === normalizeCompanyName(issuerName));
       if (!isSelf && target) {
-        const hit = await resolveListedCompany(target);
+        const hit = timeLeft() > 3_000 ? await resolveListedCompany(target) : null;
         underlyingName = hit?.name ?? target;
         underlyingTicker = hit && isStockCode(hit.ticker) ? hit.ticker : undefined;
         underlyingMarket = hit ? marketFromNaver(hit.market) : undefined;
         if (!hit) notices.push(`교환대상 "${target}" 의 종목코드를 찾지 못했습니다. 직접 입력해주세요.`);
       }
     }
-    if (!underlyingTicker && underlyingName && (type !== "EB" || underlyingName === issuerName)) {
+    if (!underlyingTicker && underlyingName && (type !== "EB" || underlyingName === issuerName) && timeLeft() > 3_000) {
       // API 키가 없거나 기업정보 조회가 실패했을 때 — 회사명으로 한 번 더
       const hit = await resolveListedCompany(underlyingName);
       if (hit && isStockCode(hit.ticker)) {
@@ -622,7 +648,13 @@ export async function POST(req: NextRequest) {
     let scrapeStatus: string | undefined;
     let extracted: PutCallExtraction | undefined;
     try {
-      const bodyText = doc?.bodyText && doc.bodyText.length > 500 ? doc.bodyText : await fetchDisclosureBodyText(rcpNo);
+      let bodyText = doc?.bodyText ?? "";
+      if (bodyText.length <= 500 && timeLeft() > 8_000) {
+        bodyText = await fetchDisclosureBodyText(rcpNo, {
+          apiKey,
+          budget: { deadline: deadline - 2_000, timeoutMs: 6_000, attempts: 1 },
+        });
+      }
       extracted = extractPutCall(bodyText);
       const merged: string[] = [];
       for (const [k, v] of Object.entries(extracted) as Array<[keyof PutCallExtraction, unknown]>) {
@@ -670,7 +702,10 @@ export async function POST(req: NextRequest) {
         issuerStockCode: issuerStock || undefined,
         corpCls: company?.corp_cls ?? listMeta?.corp_cls,
         originalRcpNo: doc?.originalRcpNo,
+        originalDate: doc?.originalDate,
         correctionHistory: doc?.familyRcpNos,
+        documentSource: doc?.source,
+        documentError: docError,
         companyError,
       },
       _apiStatus: apiStatus,

@@ -36,7 +36,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   try {
-    const bodyText = await fetchDisclosureBodyText(rcpMatch[1]);
+    const bodyText = await fetchDisclosureBodyText(rcpMatch[1], {
+      budget: { deadline: Date.now() + 22_000, timeoutMs: 6_000, attempts: 2 },
+    });
     const extracted = extractPutCall(bodyText);
 
     // 방어: 시작 > 종료로 뒤집혀 있으면 swap (파싱 로직 회귀 시 최후 안전장치)

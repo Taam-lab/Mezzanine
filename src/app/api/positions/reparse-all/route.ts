@@ -26,6 +26,8 @@ export async function POST(_req: NextRequest) {
     error?: string;
   }> = [];
 
+  // 함수 제한시간(60초) 안에 응답하도록 DART 요청 전체에 마감을 둔다.
+  const deadline = Date.now() + 50_000;
   for (const p of positions) {
     const rcpMatch = p.sourceDisclosureUrl?.match(/rcpNo=(\d+)/i);
     if (!rcpMatch) {
@@ -33,7 +35,9 @@ export async function POST(_req: NextRequest) {
       continue;
     }
     try {
-      const bodyText = await fetchDisclosureBodyText(rcpMatch[1]);
+      const bodyText = await fetchDisclosureBodyText(rcpMatch[1], {
+        budget: { deadline, timeoutMs: 6_000, attempts: 1 },
+      });
       const extracted = extractPutCall(bodyText);
       const orient = (
         from?: string,

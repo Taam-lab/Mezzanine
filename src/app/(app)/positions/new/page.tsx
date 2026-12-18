@@ -71,7 +71,19 @@ function NewPositionContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: dartUrl }),
       });
-      const data = await res.json();
+      // 함수 제한시간 초과(504) 등은 JSON 이 아니라 안내 화면이 온다 — 이유를 보여준다.
+      const raw = await res.text();
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        setParseError(
+          res.status === 504
+            ? "DART 응답이 늦어 서버 제한시간을 넘겼습니다. 잠시 후 다시 시도해주세요. (HTTP 504)"
+            : `서버가 예상하지 못한 응답을 보냈습니다. (HTTP ${res.status})`,
+        );
+        return;
+      }
 
       if (!res.ok) {
         setParseError(data.error || "파싱에 실패했습니다.");

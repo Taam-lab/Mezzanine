@@ -32,6 +32,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ skipped: true, reason: "throttled" });
   }
   lastRunAt = Date.now();
+  // 함수 제한시간(30초) 안에 응답하도록 DART 본문 요청 전체에 마감을 둔다.
+  const deadline = Date.now() + 22_000;
 
   const apiKey = process.env.DART_API_KEY;
   const positions = await prisma.position.findMany({
@@ -142,7 +144,9 @@ export async function GET(req: NextRequest) {
 
         let bodyText: string;
         try {
-          bodyText = await fetchDisclosureBodyText(rcpNo);
+          bodyText = await fetchDisclosureBodyText(rcpNo, {
+            budget: { deadline, timeoutMs: 6_000, attempts: 1 },
+          });
         } catch (e) {
           stat.errors.push(`${rcpNo} 본문 실패: ${(e as Error).message.slice(0, 60)}`);
           continue;

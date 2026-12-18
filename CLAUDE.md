@@ -29,3 +29,11 @@ Next.js 14 + Prisma(Supabase Postgres) 웹앱은 Vercel, `worker/`(Python)는 Re
 파서는 `src/lib/ventureFundParse.ts` 이고, 지원하는 양식과 규칙은 파일 상단 주석에 있다.
 새 양식이 "양식을 알아보지 못했습니다"로 실패하면 그 파일을 받아 헤더 이름 후보를 늘리고,
 지금까지 받은 명세부가 모두 같은 합계로 읽히는지 다시 확인한다.
+
+## DART 공시 원문
+
+운영(Vercel)에서는 dart.fss.or.kr 웹사이트(뷰어·검색)가 막힌다 — 응답이 없거나 끊긴다.
+서버에서 공시를 읽을 때는 opendart.fss.or.kr 공식 API 를 쓴다. 원문은 공시서류원본파일
+(`document.xml`, `src/lib/dartDocument.ts`)이고, 웹사이트는 시간 예산(`WebBudget`) 안에서만
+보조로 시도한다. 기다리다 함수 제한시간을 넘기면 화면에는 JSON 대신 타임아웃 응답이 간다.
+샌드박스에서는 웹사이트가 열리니, 운영과 같은지 보려면 웹사이트 요청을 막고 시험한다.
