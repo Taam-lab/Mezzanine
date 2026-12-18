@@ -22,9 +22,12 @@ import {
   formatKRWShort,
   formatPercent,
   formatDate,
+  formatDateTime,
   INVESTMENT_TYPE_LABEL,
+  RISK_CHECK_LABELS,
   startOfTodayKST,
 } from "@/lib/utils";
+import type { RiskSummary } from "@/lib/positionsQuery";
 
 interface Position {
   id: string;
@@ -44,6 +47,25 @@ interface Position {
   putOptionEndDate: string | null;
   putOptionSchedule: string | null;
   isActive: boolean;
+  risk?: RiskSummary | null;
+}
+
+/** 이보다 오래된 체크리스트 결과는 흐리게 — 상세를 열어야 다시 점검된다 */
+const RISK_STALE_MS = 7 * 86_400_000;
+
+/** RISK 셀 표기·툴팁·정렬값. 점검한 적 없으면 null. */
+function riskCell(risk: RiskSummary | null | undefined, now: number) {
+  if (!risk) return null;
+  const names = (ids: string[]) => ids.map((id) => RISK_CHECK_LABELS[id]?.name ?? id).join(", ");
+  const stale = now - new Date(risk.checkedAt).getTime() > RISK_STALE_MS;
+  const title = [
+    `마지막 점검 ${formatDateTime(risk.checkedAt)}${stale ? " (7일 넘게 지남 — 상세를 열면 다시 점검합니다)" : ""}`,
+    risk.critical.length ? `위험: ${names(risk.critical)}` : null,
+    risk.warning.length ? `주의: ${names(risk.warning)}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { critical: risk.critical.length, warning: risk.warning.length, stale, title };
 }
 
 /**
@@ -139,6 +161,7 @@ const COLUMNS: ColumnDef[] = [
   { key: "issueDate", label: "발행일", kind: "date", align: "center" },
   { key: "nextPut", label: "다음 Put", kind: "date", align: "center" },
   { key: "maturityDate", label: "만기일", kind: "date", align: "center" },
+  { key: "risk", label: "RISK", kind: "number", align: "center" },
 ];
 
 interface DerivedRow extends Position {
@@ -475,12 +498,17 @@ export default function PositionsClient({
           return p.__nextPutStart;
         case "maturityDate":
           return p.maturityDate ? new Date(p.maturityDate).getTime() : null;
+        case "risk":
+          // 위험 개수 우선, 같으면 주의 개수. 미점검은 끝으로
+          return p.risk ? p.risk.critical.length * 100 + p.risk.warning.length : null;
         default:
           return null;
       }
     };
     return [...filtered].sort((a, b) => compareValues(getValue(a), getValue(b), sortDir));
   }, [filtered, sortCol, sortDir]);
+
+  const now = Date.now();
 
   return (
     <div className="space-y-5">
@@ -846,6 +874,34 @@ export default function PositionsClient({
                       <td className="px-4 py-3 text-center text-sm text-gray-600">
                         {formatDate(pos.maturityDate)}
                       </td>
+                      {(() => {
+                        const r = riskCell(pos.risk, now);
+                        if (!r)
+                          return (
+                            <td
+                              className="px-4 py-3 text-center text-xs text-gray-300 whitespace-nowrap"
+                              title="아직 점검하지 않았습니다 — 상세를 열면 점검합니다"
+                            >
+                              미점검
+                            </td>
+                          );
+                        return (
+                          <td
+                            className={`px-4 py-3 text-center text-xs tabular-nums whitespace-nowrap ${
+                              r.stale ? "opacity-40" : ""
+                            }`}
+                            title={r.title}
+                          >
+                            <span className={r.critical ? "text-red-600 font-semibold" : "text-gray-400"}>
+                              위험 {r.critical}
+                            </span>
+                            <span className="text-gray-300"> / </span>
+                            <span className={r.warning ? "text-yellow-700 font-semibold" : "text-gray-400"}>
+                              주의 {r.warning}
+                            </span>
+                          </td>
+                        );
+                      })()}
                       <td className="px-2 py-3 text-center">
                         <button
                           onClick={(e) => {
