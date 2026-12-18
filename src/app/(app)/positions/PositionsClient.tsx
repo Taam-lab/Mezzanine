@@ -71,12 +71,13 @@ function riskCell(risk: RiskSummary | null | undefined, now: number) {
 /**
  * 조기상환청구권 다음 행사가능 회차 표기.
  * 오늘 날짜가 회차 [from, to] 범위 안에 있으면 exercisable=true → 셀 색상을 빨간색으로.
+ * 기간은 표에서 두 줄("시작" / "~ 끝")로 보여 준다 — 열 폭을 줄이려고.
  */
 function nextPutWindow(
   scheduleJson: string | null,
   startIso: string | null,
   endIso: string | null,
-): { text: string; exercisable: boolean } {
+): { text: string; end?: string; exercisable: boolean } {
   const today = startOfTodayKST();
   const fmt = (iso: string) => iso.slice(0, 10);
 
@@ -89,7 +90,7 @@ function nextPutWindow(
           const to = new Date(row.to);
           if (today > to) continue;
           const exercisable = today >= from && today <= to;
-          return { text: `${fmt(row.from)} ~ ${fmt(row.to)}`, exercisable };
+          return { text: fmt(row.from), end: fmt(row.to), exercisable };
         }
         return { text: "종료", exercisable: false };
       }
@@ -100,8 +101,8 @@ function nextPutWindow(
   if (!startIso || !endIso) return { text: "-", exercisable: false };
   const start = new Date(startIso);
   const end = new Date(endIso);
-  if (today < start) return { text: `${fmt(startIso)} ~ ${fmt(endIso)}`, exercisable: false };
-  if (today <= end) return { text: `현재 ~ ${fmt(endIso)}`, exercisable: true };
+  if (today < start) return { text: fmt(startIso), end: fmt(endIso), exercisable: false };
+  if (today <= end) return { text: "현재", end: fmt(endIso), exercisable: true };
   return { text: "종료", exercisable: false };
 }
 
@@ -868,6 +869,7 @@ export default function PositionsClient({
                             }`}
                           >
                             {put.text}
+                            {put.end && <span className="block">~ {put.end}</span>}
                           </td>
                         );
                       })()}
