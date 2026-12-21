@@ -7,6 +7,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 15;
 
+/** 한 요청에서 조회하는 종목 수 상한 */
+const MAX_TICKERS = 40;
+
 interface ComputedAlert {
   severity: "CRITICAL" | "WARNING" | "INFO";
   title: string;
@@ -127,7 +130,9 @@ export async function GET(req: NextRequest) {
       };
     })
     .filter((e) => isStockCode(e.ticker))
-    .slice(0, 20);
+    // 종목은 등록 최신순으로 온다. 상한이 20 이던 때는 그보다 오래 보유한 종목의
+    // 뉴스·공시가 통째로 빠졌다. 종목별 조회는 모두 병렬이라 늘려도 걸리는 시간은 비슷하다.
+    .slice(0, MAX_TICKERS);
 
   if (entries.length === 0) {
     return NextResponse.json({ news: [], disclosures: [], alerts: [] });
