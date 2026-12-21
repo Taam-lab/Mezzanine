@@ -188,6 +188,22 @@ function dedupeAlerts(list: UiAlert[]): UiAlert[] {
   return Array.from(byKey.values());
 }
 
+/** 뉴스·공시 카드 머리의 상태 표시 */
+function FeedStatus({ loading, failed }: { loading: boolean; failed: boolean }) {
+  if (loading) return <span className="text-xs text-gray-400">불러오는 중...</span>;
+  if (failed) {
+    return (
+      <span
+        className="text-xs text-amber-600"
+        title="뉴스·공시를 새로 받지 못했습니다. 지금 목록은 이전에 받아 둔 것입니다. 새로고침으로 다시 시도하세요."
+      >
+        갱신 실패 · 이전 목록
+      </span>
+    );
+  }
+  return null;
+}
+
 /**
  * 피드 API 용 "티커:회사명" 목록. 활성 종목만, 티커당 첫 이름.
  * 피드 응답은 URL 단위로 CDN 캐시(s-maxage=90)되므로 같은 입력이면 같은 문자열이
@@ -236,6 +252,8 @@ export default function DashboardClient({
   const [news, setNews] = useState<FeedItem[]>([]);
   const [disclosures, setDisclosures] = useState<FeedItem[]>([]);
   const [feedsLoading, setFeedsLoading] = useState(false);
+  /** 마지막 피드 갱신이 실패했다 — 화면의 목록은 이전 방문에서 저장해 둔 것이다. */
+  const [feedFailed, setFeedFailed] = useState(false);
   const [vfNews, setVfNews] = useState<FeedItem[]>([]);
   const [vfDisclosures, setVfDisclosures] = useState<FeedItem[]>([]);
   const [vfLoading, setVfLoading] = useState(vfUnderlyings.length > 0);
@@ -387,7 +405,7 @@ export default function DashboardClient({
           : hintedNameEntriesRaw;
       const preFeedPromise = earlyFeedEntries
         ? fetch(`/api/dashboard/feed?tickers=${earlyFeedEntries}`)
-            .then((r) => r.json())
+            .then((r) => (r.ok ? r.json() : null))
             .catch(() => null)
         : Promise.resolve(null);
 
@@ -502,18 +520,22 @@ export default function DashboardClient({
         return;
       }
       const preFeed = await preFeedPromise;
+      // 먼저 보낸 요청이 실패했으면(타임아웃 등) 여기서 한 번 더 받는다.
       const feedPromise: Promise<unknown> = preFeed
         ? Promise.resolve(preFeed)
         : fetch(`/api/dashboard/feed?tickers=${tickerNameEntries}${feedBuster}`)
-            .then((r) => r.json())
+            .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
 
       feedPromise
         .then((feedRes) => {
           if (!feedRes) {
+            // 이전 방문의 목록이 그대로 남아 있으면 최신처럼 보인다 — 실패를 표시한다.
+            setFeedFailed(true);
             setFeedsLoading(false);
             return;
           }
+          setFeedFailed(false);
           const feedData = feedRes as {
             news: FeedItem[];
             disclosures: FeedItem[];
@@ -963,7 +985,7 @@ export default function DashboardClient({
                 <Newspaper className="h-4 w-4 text-[#0A2A5E]" />
                 기초자산 뉴스
               </CardTitle>
-              {feedsLoading && <span className="text-xs text-gray-400">불러오는 중...</span>}
+              <FeedStatus loading={feedsLoading} failed={feedFailed} />
             </CardHeader>
             <div className="divide-y divide-gray-50 max-h-[420px] overflow-y-auto">
               {news.length === 0 && !feedsLoading ? (
@@ -1006,7 +1028,7 @@ export default function DashboardClient({
                 <FileText className="h-4 w-4 text-[#0A2A5E]" />
                 기초자산 최근 공시
               </CardTitle>
-              {feedsLoading && <span className="text-xs text-gray-400">불러오는 중...</span>}
+              <FeedStatus loading={feedsLoading} failed={feedFailed} />
             </CardHeader>
             <div className="divide-y divide-gray-50 max-h-[420px] overflow-y-auto">
               {disclosures.length === 0 && !feedsLoading ? (

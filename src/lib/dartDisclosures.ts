@@ -30,19 +30,32 @@ function kstYmd(daysAgo = 0): string {
 /**
  * corp_code로 최근 days일 공시 목록 조회.
  * page_count=100 · page_no=1 로 1페이지만 (최근 100건이면 충분).
+ * 조회 실패는 빈 배열 — 실패와 "공시 없음" 을 가려야 하면 fetchDartDisclosureList.
  */
 export async function fetchDartDisclosuresByCorpCode(
   corpCode: string,
   apiKey: string,
   days = 30,
 ): Promise<DartDisclosure[]> {
+  return (await fetchDartDisclosureList(corpCode, apiKey, days)) ?? [];
+}
+
+/**
+ * fetchDartDisclosuresByCorpCode 와 같되, 조회 실패(네트워크·타임아웃·한도 초과 등
+ * 000/013 이 아닌 상태)는 null 이다. 013(기간 안에 공시 없음)은 빈 배열.
+ */
+export async function fetchDartDisclosureList(
+  corpCode: string,
+  apiKey: string,
+  days = 30,
+): Promise<DartDisclosure[] | null> {
   const url = `${DART_BASE}/list.json?crtfc_key=${apiKey}&corp_code=${corpCode}&bgn_de=${kstYmd(days)}&end_de=${kstYmd(0)}&page_count=100&page_no=1`;
   try {
     const res = await fetch(url, {
       signal: AbortSignal.timeout(5000),
       cache: "no-store",
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const data = (await res.json()) as {
       status?: string;
       list?: Array<{
@@ -54,7 +67,7 @@ export async function fetchDartDisclosuresByCorpCode(
     };
     // 013 = no data
     if (data.status === "013") return [];
-    if (data.status && data.status !== "000") return [];
+    if (data.status && data.status !== "000") return null;
     return (data.list ?? []).map((item) => ({
       title: item.report_nm,
       reportName: item.report_nm,
@@ -64,7 +77,7 @@ export async function fetchDartDisclosuresByCorpCode(
       rcpNo: item.rcept_no,
     }));
   } catch {
-    return [];
+    return null;
   }
 }
 

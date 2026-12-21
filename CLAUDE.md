@@ -64,3 +64,9 @@ Next.js 14 + Prisma(Supabase Postgres) 웹앱은 Vercel, `worker/`(Python)는 Re
   실적 수치)은 네이버 공시 본문으로 읽는다.
 - 규정이 바뀌면 표(`MARKET_CAP_TABLE`, `revenueThreshold` 등)에 시행일과 함께 줄을 더하고
   `npm test` 를 돌린다.
+
+## 서버의 외부 요청은 `cache: "no-store"`
+
+Next 14 는 GET 만 있는 라우트(대시보드 피드 등)에서 옵션 없는 `fetch` 응답을 데이터 캐시에
+기한 없이 넣는다. Google News 가 이렇게 처음 받은 내용에 굳어 대시보드 뉴스가 새로 들어오지 않았다.
+외부 API·웹페이지를 부르는 `fetch` 에는 `cache: "no-store"` 를 붙인다 (자체 캐시는 메모리 Map 으로).

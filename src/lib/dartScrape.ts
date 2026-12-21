@@ -91,6 +91,8 @@ async function fetchWithRetry(url: string, init: RequestInit, budget: WebBudget 
     }
     try {
       const res = await fetch(url, {
+        // Next 데이터 캐시에 넣지 않는다 — 정정 이력(family)·세션 쿠키가 굳는다.
+        cache: "no-store",
         ...init,
         signal: AbortSignal.timeout(Math.min(budget.timeoutMs ?? 10000, left)),
       });
